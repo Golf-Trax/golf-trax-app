@@ -85,7 +85,7 @@ export async function clearForSignOut(
   let remaining: number | undefined
   try {
     await whenSyncIdle()
-    if (!discardUnsynced && navigator.onLine !== false) await sync(getToken, userId)
+    if (!discardUnsynced && (typeof navigator === 'undefined' || navigator.onLine !== false)) await sync(getToken, userId)
     remaining = await clearAccountRounds({ discardUnsynced })
     return remaining
   } finally {
