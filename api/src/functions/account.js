@@ -6,7 +6,7 @@ const { requireAuth } = require('../auth')
 const { CosmosConfigError } = require('../cosmos')
 const { accountStore } = require('../account-store')
 const { deleteAccount } = require('../account-delete')
-const { readMgmtConfig, createIdentityClient, IdentityError } = require('../auth0-mgmt')
+const { createIdentity, IdentityError } = require('../auth0-mgmt')
 
 /**
  * DELETE /api/account — delete the signed-in user's synced rounds, profile and
@@ -15,6 +15,7 @@ const { readMgmtConfig, createIdentityClient, IdentityError } = require('../auth
  * deletion is finished.
  *
  *   200 { deleted: { rounds, profile: true, identity: true } }
+ *   200 the same plus alreadyDeleted: true   finished earlier, e.g. the reply was lost
  *   502 { error, retryable: true }   a step failed; call again
  *   503 { error }                    not set up on the server; nothing deleted
  *
@@ -29,21 +30,18 @@ const NOT_CONFIGURED = {
 }
 
 const handler = requireAuth(async (_request, context, { userId, claims }) => {
-  const { config, missing } = readMgmtConfig(process.env)
-  if (missing) {
-    context.error(`Account deletion: missing or invalid app settings: ${missing.join(', ')}`)
-    return json(503, NOT_CONFIGURED)
-  }
-
   try {
-    const identity = createIdentityClient(config)
+    const identity = createIdentity(process.env)
     return json(
       200,
       await deleteAccount({ userId, iat: claims.iat, store: accountStore, identity }),
     )
   } catch (err) {
-    // Both of these are raised before the first write.
-    if (err instanceof CosmosConfigError || (err instanceof IdentityError && err.misconfigured)) {
+    // Both are raised before this request's first write; `started` says whether
+    // an earlier request had got further.
+    const misconfigured =
+      err instanceof CosmosConfigError || (err instanceof IdentityError && err.misconfigured)
+    if (misconfigured && !err.started) {
       context.error(`Account deletion is misconfigured: ${err.message}`)
       return json(503, NOT_CONFIGURED)
     }

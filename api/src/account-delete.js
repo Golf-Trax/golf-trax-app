@@ -7,7 +7,9 @@
  * ## The marker
  *
  * `pending` from the first step until the identity is deleted, with no expiry:
- * until then any signed-in device can refresh its way to new tokens forever.
+ * until then any signed-in device can refresh its way to new tokens forever, so
+ * a marker that lapsed would let the data come back. It doesn't linger either:
+ * `finishAbandoned` completes deletions nobody retried.
  * `complete` after that, with `completedAt` (epoch seconds). Tokens issued
  * later than that are let through: the old identity's refresh tokens died with
  * it, so they can only belong to someone who signed up again and was given the
@@ -42,7 +44,9 @@
  *
  * What is left: a push's process dying between its write and its second check.
  * So the deletion sweeps again after the identity is gone, and every request
- * that finds a marker sweeps first.
+ * that finds a marker sweeps first. That last sweep comes after the marker is
+ * `complete`: if it fails, the marker already has its expiry, and what it would
+ * have removed was written by an old token, so any later sweep still finds it.
  */
 
 /** Reserved in the `rounds` container; push refuses a round with this id. */
@@ -55,6 +59,11 @@ const SWEEP_PAGE = 100
 const SWEEP_CONCURRENCY = 10
 /** Consecutive rounds of work without a deletion before giving up (retryable). */
 const MAX_STALLED = 5
+
+/** How long a deletion must sit unfinished before someone else's request finishes it. */
+const ABANDONED_AFTER_SECONDS = 15 * 60
+/** Time one request may spend on that before leaving the rest for later. */
+const FINISH_BUDGET_MS = 10_000
 
 function pendingMarker(userId) {
   return { id: MARKER_ID, userId, type: MARKER_TYPE, state: 'pending', ttl: NEVER_EXPIRE }
@@ -150,36 +159,77 @@ async function beginDeletion(store, userId, iat) {
 }
 
 /**
+ * Carry out the deletion `marker` (pending) stands for. Returns the number of
+ * rounds removed. Stops short if a duplicate request finished it meanwhile:
+ * from then on the identity may belong to the person's new account.
+ */
+async function finishDeletion({ marker, token, store, identity, now }) {
+  const { userId } = marker
+  const rounds = await sweep(store, userId)
+  const current = await store.readMarker(userId)
+  if (!current || current._etag !== marker._etag) return rounds
+
+  await identity.deleteUser(token, userId)
+  // Straight away: from here nobody can get a new token to retry with.
+  await store.writeMarker(completeMarker(userId, now()), marker._etag)
+  return rounds + (await sweep(store, userId))
+}
+
+/**
  * Run the whole deletion. Every step is idempotent, so after any failure the
- * same call again finishes the job. Throws whatever the failing step threw.
+ * same call again finishes the job. Throws whatever the failing step threw,
+ * with `started = true` if an earlier attempt may already have deleted data.
  *
  * With a token from before a completed deletion there is nothing left to do but
- * tidy up. In particular the identity is NOT deleted again: by now it may
- * belong to the person's new account.
+ * tidy up, and the answer says `alreadyDeleted`. The marker outlives every such
+ * token, so a client whose first reply was lost always gets that answer.
  */
 async function deleteAccount({ userId, iat, store, identity, now = Date.now }) {
-  const result = (rounds) => ({ deleted: { rounds, profile: true, identity: true } })
+  const deleted = (rounds) => ({ rounds, profile: true, identity: true })
+  const already = async () => ({
+    deleted: deleted(await sweep(store, userId)),
+    alreadyDeleted: true,
+  })
 
   const existing = await store.readMarker(userId)
-  if (completedAt(existing) !== null && isRefused(iat, existing)) {
-    return result(await sweep(store, userId))
-  }
+  if (completedAt(existing) !== null && isRefused(iat, existing)) return already()
 
   // Before the first write, because this is what bad credentials break.
-  const token = await identity.connect()
+  let token
+  try {
+    token = await identity.connect()
+  } catch (err) {
+    err.started = isMarker(existing) && existing.state === 'pending'
+    throw err
+  }
 
   const marker = await beginDeletion(store, userId, iat)
-  let rounds = await sweep(store, userId)
-  if (!marker) return result(rounds)
+  if (!marker) return already()
+  return { deleted: deleted(await finishDeletion({ marker, token, store, identity, now })) }
+}
 
-  // Skip if a duplicate request finished this deletion while we were sweeping.
-  const current = await store.readMarker(userId)
-  if (current && current._etag === marker._etag) {
-    await identity.deleteUser(token, userId)
-    rounds += await sweep(store, userId)
-    await store.writeMarker(completeMarker(userId, now()), marker._etag)
+/**
+ * Finish deletions that have sat unfinished for a while. One that fails again
+ * is reported and left for next time, without holding up the others.
+ */
+async function finishAbandoned({ store, identity, report, now = Date.now }) {
+  const started = now()
+  const before = Math.floor(started / 1000) - ABANDONED_AFTER_SECONDS
+  const userIds = await store.listPendingUserIds(MARKER_TYPE, before)
+  if (userIds.length === 0) return
+
+  const token = await identity.connect()
+  for (const userId of userIds) {
+    if (now() - started > FINISH_BUDGET_MS) return
+    try {
+      const marker = await store.readMarker(userId)
+      if (isMarker(marker) && marker.state === 'pending') {
+        await finishDeletion({ marker, token, store, identity, now })
+      }
+    } catch (err) {
+      report(err)
+    }
   }
-  return result(rounds)
 }
 
 const GONE = { error: 'This account has been deleted.', code: 'account_deleted' }
@@ -188,7 +238,7 @@ const GONE = { error: 'This account has been deleted.', code: 'account_deleted' 
  * Wrap a `requireAuth` handler so it answers 410 once the account is being, or
  * has been, deleted, unless the token was issued after the deletion completed.
  * `writes(request)` says whether the request can store data and so needs the
- * second check.
+ * second check. `afterwards` runs once the answer is known, and must not throw.
  *
  * The handler's `auth` gains what it needs to keep old and new data apart:
  *  - `tokenIat`: stamp this on everything stored.
@@ -199,8 +249,8 @@ const GONE = { error: 'This account has been deleted.', code: 'account_deleted' 
  * If cleaning up fails the answer is the 500 from `onError`, not 410: a client
  * stops on 410, and its retry is what gets the data removed.
  */
-function withAccountGate({ store, writes, onError, respond }, handler) {
-  return async (request, context, auth) => {
+function withAccountGate({ store, writes, onError, respond, afterwards }, handler) {
+  const answer = async (request, context, auth) => {
     const { userId } = auth
     const claimed = auth.claims && auth.claims.iat
     const tokenIat = Number.isFinite(claimed) ? claimed : undefined
@@ -237,6 +287,11 @@ function withAccountGate({ store, writes, onError, respond }, handler) {
       return onError(err, context)
     }
   }
+  return async (request, context, auth) => {
+    const response = await answer(request, context, auth)
+    await afterwards(context)
+    return response
+  }
 }
 
 module.exports = {
@@ -247,5 +302,6 @@ module.exports = {
   isRefused,
   sweep,
   deleteAccount,
+  finishAbandoned,
   withAccountGate,
 }

@@ -55,6 +55,21 @@ const accountStore = {
         : roundsContainer().items.create(doc),
     ),
 
+  /** Users whose deletion is unfinished and untouched since `before` (epoch seconds). */
+  async listPendingUserIds(type, before) {
+    const { resources } = await roundsContainer()
+      .items.query({
+        query:
+          "SELECT c.userId FROM c WHERE c.type = @type AND c.state = 'pending' AND c._ts < @before",
+        parameters: [
+          { name: '@type', value: type },
+          { name: '@before', value: before },
+        ],
+      })
+      .fetchAll()
+    return resources.map((r) => r.userId)
+  },
+
   /** `{ id, _etag }` per round; with `cutoff`, only those no later token wrote. */
   async listRounds(userId, limit, cutoff) {
     const parameters = [

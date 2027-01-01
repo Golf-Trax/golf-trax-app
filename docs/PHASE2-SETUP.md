@@ -164,9 +164,13 @@ nothing**; the rest of the app is unaffected.
 | `AUTH0_MGMT_CLIENT_SECRET` | its Client Secret |
 
 **What deletion does.** In order: writes a deletion marker, deletes every synced
-round (deleted ones included), deletes the profile, deletes the Auth0 user, then
-sets the marker to expire. If a step fails the app gets a 502 and the same
-request again finishes the job. A function log line starting `Account deletion`
+round (deleted ones included), deletes the profile, deletes the Auth0 user,
+sets the marker to expire, then checks once more for rounds that arrived late. If
+a step fails the app gets a 502 and the same request again finishes the job. If
+nobody retries, the server finishes it by itself: at most once an hour per server
+process, a sync or profile request from any user also completes deletions that
+have sat unfinished for 15 minutes. Repeating a finished deletion answers 200 with
+`alreadyDeleted: true`. A function log line starting `Account deletion`
 names the failed step; it contains no user id and no secret.
 
 **The marker.** One document per deleted account in the `rounds` container, id
@@ -174,7 +178,9 @@ names the failed step; it contains no user id and no secret.
 and, once finished, `completedAt` (epoch seconds). While the deletion is
 unfinished every sync and profile request answers 410, and the marker has no
 expiry, because until the Auth0 user is gone another phone can keep renewing its
-sign-in. Once finished:
+sign-in, and a marker that lapsed would let it upload the data again. That is a
+deliberate choice of "the data cannot come back" over a fixed time limit; the
+automatic finishing above is what keeps the unfinished state short. Once finished:
 
 - Sign-ins from before `completedAt` still get 410, so another phone cannot
   upload the old rounds again.
@@ -189,11 +195,14 @@ sign-in token that wrote it. That is how clean-up after a deletion tells old dat
 from a returning user's. It is never sent to the app.
 
 Privacy wording should say that the account identifier and the time of deletion
-are kept for up to 31 days afterwards, only to stop the data coming back.
+are kept for 31 days after the deletion is complete, only to stop the data coming
+back.
 
-To find deletions that were started and never finished (the person has to press
-delete again, or you delete the user in the Auth0 dashboard and their documents
-in Cosmos):
+To see deletions still unfinished, run the query below. It should be empty within
+hours as long as anyone is using sync. Entries that stay mean the automatic
+finishing keeps failing: look for `Account deletion still unfinished` in the
+function log, most likely a changed or revoked `AUTH0_MGMT_*` setting. **Don't
+remove those settings while this query returns anything.**
 
 ```sql
 SELECT c.userId FROM c WHERE c.type = 'account-deletion' AND c.state = 'pending'

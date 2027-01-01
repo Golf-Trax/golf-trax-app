@@ -6,6 +6,7 @@ const { requireAuth } = require('../auth')
 const { profileContainer, CosmosConfigError } = require('../cosmos')
 const { accountStore } = require('../account-store')
 const { withAccountGate } = require('../account-delete')
+const { finishAbandonedDeletions } = require('../account-finish')
 
 /**
  * GET/PUT /api/profile — the authenticated user's server-side profile
@@ -58,6 +59,7 @@ const gate = {
   writes: (request) => request.method !== 'GET',
   onError: mapCosmosError,
   respond: json,
+  afterwards: finishAbandonedDeletions,
 }
 
 const handler = requireAuth(withAccountGate(gate, async (request, context, auth) => {

@@ -105,4 +105,17 @@ function createIdentityClient({ domain, clientId, clientSecret }, fetchImpl = fe
   }
 }
 
-module.exports = { readMgmtConfig, createIdentityClient, IdentityError }
+/** From app settings. If any is missing, `connect()` fails as misconfigured. */
+function createIdentity(env) {
+  const { config, missing } = readMgmtConfig(env)
+  if (config) return createIdentityClient(config)
+  return {
+    async connect() {
+      throw new IdentityError(`missing or invalid app settings: ${missing.join(', ')}`, {
+        misconfigured: true,
+      })
+    },
+  }
+}
+
+module.exports = { createIdentity, IdentityError }

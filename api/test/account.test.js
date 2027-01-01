@@ -25,7 +25,12 @@ function fakeContainer() {
     docs,
     before: async () => {},
     of: (userId) => [...docs.values()].filter((d) => d.userId === userId),
-    put: (doc) => docs.set(key(doc.userId, doc.id), { ...doc, _etag: String(++etag) }),
+    put: (doc) =>
+      docs.set(key(doc.userId, doc.id), {
+        ...doc,
+        _etag: String(++etag),
+        _ts: Math.floor(Date.now() / 1000),
+      }),
     item: (id, userId) => ({
       async read() {
         await c.before('read', id)
@@ -58,10 +63,18 @@ function fakeContainer() {
         c.put(doc)
         return { resource: doc }
       },
-      query: ({ query, parameters }, { partitionKey }) => ({
+      query: ({ query, parameters }, { partitionKey } = {}) => ({
         async fetchAll() {
           await c.before('query')
           const p = Object.fromEntries(parameters.map((x) => [x.name, x.value]))
+          if (partitionKey === undefined) {
+            // The only query across users: deletions that were never finished.
+            assert.ok(query.startsWith('SELECT c.userId'), query)
+            const rows = [...docs.values()].filter(
+              (d) => d.type === p['@type'] && d.state === 'pending' && d._ts < p['@before'],
+            )
+            return { resources: rows.map((d) => ({ userId: d.userId })) }
+          }
           let rows = c.of(partitionKey)
           if (query.startsWith('SELECT c.id')) {
             rows = rows.filter((d) => d.id !== p['@marker'])
@@ -283,7 +296,7 @@ test('the marker holds only the key, and outlives the longest possible token', a
     return remove(id)
   }
   await s.call('DELETE account')
-  const strip = ({ _etag, ...doc }) => doc
+  const strip = ({ _etag, _ts, ...doc }) => doc
   const nowSeconds = Date.now() / 1000
   const base = { id: MARKER, userId: ME, type: 'account-deletion' }
   // No expiry while the user can still refresh a session.
@@ -360,8 +373,16 @@ test('repeating a finished deletion succeeds and leaves its marker alone', async
   const s = setup(t)
   await s.call('DELETE account')
   const before = marker(s, ME)
-  const res = await s.call('DELETE account')
-  assert.deepEqual(res.body, { deleted: { rounds: 0, profile: true, identity: true } })
+  // As after a lost reply: same token, and even if the settings have since gone.
+  for (const name of [null, ...Object.keys(MGMT)]) {
+    if (name) delete process.env[name]
+    const res = await s.call('DELETE account')
+    assert.equal(res.status, 200)
+    assert.deepEqual(res.body, {
+      deleted: { rounds: 0, profile: true, identity: true },
+      alreadyDeleted: true,
+    })
+  }
   assert.deepEqual(marker(s, ME), before)
 })
 
@@ -707,4 +728,90 @@ test('devices with older and newer tokens share rounds as before without a marke
   const res = await push(s, OLD, round('a', { version: 1 }))
   assert.equal(res.body.results[0].accepted, true)
   assert.equal(res.body.results[0].version, 2)
+})
+
+// --- Deletions nobody comes back to finish -----------------------------------
+
+/** Make ME's marker look untouched for an hour. */
+const age = (s) => {
+  marker(s, ME)._ts -= 3600
+}
+const otherSyncs = (s) => s.call('GET sync/pull', { user: OTHER })
+
+test('once the identity is gone the marker expires, even if the last sweep fails', async (t) => {
+  const s = setup(t)
+  seed(s, ME, 3)
+  const remove = s.auth0.remove
+  s.auth0.remove = (id) => {
+    failOnce(s.rounds, (op) => op === 'query')
+    return remove(id)
+  }
+  assert.equal((await s.call('DELETE account')).status, 502)
+  assert.equal(s.auth0.users.has(ME), false)
+  assert.equal(marker(s, ME).state, 'complete')
+  assert.equal(marker(s, ME).ttl, 31 * 86_400)
+  assert.equal((await s.call('DELETE account')).status, 200)
+  assertErased(s)
+})
+
+for (const [step, arrange] of Object.entries(FAILURES)) {
+  test(`never retried, finished by other traffic: ${step}`, async (t) => {
+    const s = setup(t)
+    seed(s, ME, 160)
+    seed(s, OTHER, 5)
+    arrange(s)
+    assert.equal((await s.call('DELETE account')).status, 502)
+    if (!marker(s, ME)) {
+      // Failed before anything was deleted, so nothing is half done either.
+      assert.equal(userRounds(s, ME).length, 160)
+      return
+    }
+    // Unfinished: no expiry, so nothing can come back however long it takes.
+    assert.equal(marker(s, ME).ttl, -1)
+    assert.equal((await push(s, NEW, round('back'))).status, 410)
+
+    t.mock.method(Date, 'now', () => (NEW + 60) * 1000) // over an hour later
+    assert.equal((await otherSyncs(s)).status, 200)
+    assertErased(s)
+    assert.equal(marker(s, ME).ttl, 31 * 86_400)
+    assert.equal(s.rounds.of(OTHER).length, 5)
+    assert.equal(s.auth0.users.has(OTHER), true)
+  })
+}
+
+test('the finisher leaves recent deletions alone and looks at most once an hour', async (t) => {
+  const s = setup(t)
+  s.rounds.put({ id: MARKER, userId: ME, type: 'account-deletion', state: 'pending', ttl: -1 })
+  await otherSyncs(s)
+  assert.equal(marker(s, ME).state, 'pending')
+  age(s)
+  await otherSyncs(s)
+  assert.equal(marker(s, ME).state, 'pending')
+  const real = Date.now()
+  t.mock.method(Date, 'now', () => real + 3_600_001)
+  await otherSyncs(s)
+  assertErased(s)
+})
+
+test('a failing finisher never fails the request it rides on', async (t) => {
+  const s = setup(t)
+  s.rounds.put({ id: MARKER, userId: ME, type: 'account-deletion', state: 'pending', ttl: -1 })
+  age(s)
+  s.auth0.token = () => new Response('', { status: 401 })
+  assert.equal((await otherSyncs(s)).status, 200)
+  assert.equal(marker(s, ME).state, 'pending')
+  assert.match(s.logs.join(), /unfinished/i)
+  assert.doesNotMatch(s.logs.join(), /email\|/)
+})
+
+test('settings lost half way do not claim that nothing was deleted', async (t) => {
+  const s = setup(t)
+  seed(s, ME, 3)
+  respondOnce(s.auth0, 'remove', () => new Response('', { status: 500 }))
+  await s.call('DELETE account')
+  delete process.env.AUTH0_MGMT_CLIENT_SECRET
+  const res = await s.call('DELETE account')
+  assert.equal(res.status, 502)
+  assert.equal(res.body.retryable, true)
+  assert.doesNotMatch(res.body.error, /Nothing was deleted/)
 })

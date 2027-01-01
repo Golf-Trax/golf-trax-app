@@ -7,6 +7,7 @@ const { roundsContainer, CosmosConfigError } = require('../cosmos')
 const { validateRound } = require('../validate')
 const { accountStore } = require('../account-store')
 const { withAccountGate, MARKER_ID } = require('../account-delete')
+const { finishAbandonedDeletions } = require('../account-finish')
 const {
   decidePush,
   isCursorStale,
@@ -56,7 +57,13 @@ function mapCosmosError(err, context) {
 /** 410 for a deleted account; a push is also re-checked after it has written. */
 const gated = (writes, handler) =>
   withAccountGate(
-    { store: accountStore, writes: () => writes, onError: mapCosmosError, respond: json },
+    {
+      store: accountStore,
+      writes: () => writes,
+      onError: mapCosmosError,
+      respond: json,
+      afterwards: finishAbandonedDeletions,
+    },
     handler,
   )
 
