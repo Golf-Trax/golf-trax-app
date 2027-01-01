@@ -3,14 +3,20 @@
  * configured for the build; otherwise the app stays a local-only MVP and this
  * section is absent entirely.
  *
- * Signed out → a one-tap "Sign in to sync across devices" (Auth0 passwordless
- * via Universal Login). Signed in → the account email, a live sync-status line,
- * and sign-out. Nothing here blocks on the network (§7).
+ * Signed out → a one-tap "Sign in to sync across devices" (Auth0 passwordless:
+ * Universal Login in a browser, an emailed code in the store apps). Signed in →
+ * the account email, a live sync-status line, sign-out and account deletion. Only
+ * deletion waits on the network (§7).
  */
+import { useState } from 'react'
+import { useLiveQuery } from 'dexie-react-hooks'
 import { useAuth } from '@/auth/authContext'
 import { useSyncStore, type SyncStatus } from '@/sync/syncStore'
 import { clearAccountRounds } from '@/sync/syncClient'
+import { deleteAccount } from '@/sync/accountDeletion'
+import { countRounds } from '@/db/roundsRepo'
 import { SpinnerIcon } from '@/components/icons'
+import { DeleteAccountDialog } from './DeleteAccountDialog'
 
 const STATUS_TEXT: Record<SyncStatus, string> = {
   'signed-out': 'Sign in to sync across devices',
@@ -19,6 +25,7 @@ const STATUS_TEXT: Record<SyncStatus, string> = {
   offline: 'Offline — will sync when you reconnect',
   paused: 'Sync paused — sign in again to resume',
   error: 'Couldn’t sync — will retry',
+  stopped: 'Sync is off — deleting your account hasn’t finished',
 }
 
 function StatusLine() {
@@ -38,7 +45,22 @@ function StatusLine() {
 }
 
 export function AccountSection() {
-  const { isConfigured, isLoading, isAuthenticated, email, login, logout } = useAuth()
+  const {
+    isConfigured,
+    isLoading,
+    isAuthenticated,
+    userId,
+    email,
+    login,
+    logout,
+    endSession,
+    needsSignIn,
+    getToken,
+  } = useAuth()
+  const notice = useSyncStore((s) => s.notice)
+  const setNotice = useSyncStore((s) => s.setNotice)
+  const roundCount = useLiveQuery(() => countRounds(), [])
+  const [deleting, setDeleting] = useState(false)
 
   // Local-only build: no account surface at all.
   if (!isConfigured) return null
@@ -60,6 +82,21 @@ export function AccountSection() {
         Account &amp; sync
       </h2>
 
+      <div role="status">
+        {notice && (
+          <div className="my-3 rounded-xl bg-slate-100 px-3 pt-3 text-sm text-slate-700">
+            {notice}
+            <button
+              type="button"
+              onClick={() => setNotice(null)}
+              className="mt-1 block min-h-[44px] font-semibold text-slate-900"
+            >
+              OK
+            </button>
+          </div>
+        )}
+      </div>
+
       {isLoading ? (
         <p className="mt-1 flex items-center gap-2 text-sm text-slate-500">
           <SpinnerIcon className="h-4 w-4" aria-hidden />
@@ -75,6 +112,15 @@ export function AccountSection() {
           <div className="mt-3">
             <StatusLine />
           </div>
+          {needsSignIn && (
+            <button
+              type="button"
+              onClick={login}
+              className="mt-4 flex min-h-[48px] w-full items-center justify-center rounded-xl bg-fairway-700 px-4 py-3 font-semibold text-white active:bg-fairway-800"
+            >
+              Sign in again
+            </button>
+          )}
           <button
             type="button"
             onClick={handleSignOut}
@@ -82,6 +128,24 @@ export function AccountSection() {
           >
             Sign out
           </button>
+          <button
+            type="button"
+            onClick={() => setDeleting(true)}
+            className="mt-2 flex min-h-[48px] w-full items-center justify-center rounded-xl px-4 py-3 font-semibold text-red-700 active:bg-red-50"
+          >
+            Delete account
+          </button>
+          {deleting && userId && (
+            <DeleteAccountDialog
+              email={email}
+              roundCount={roundCount}
+              onDelete={(choice) => {
+                setNotice(null)
+                return deleteAccount({ userId, getToken, endSession }, choice)
+              }}
+              onClose={() => setDeleting(false)}
+            />
+          )}
         </>
       ) : (
         <>

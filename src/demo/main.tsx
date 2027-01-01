@@ -14,6 +14,7 @@ import {
   type WatchState,
 } from './watchStore'
 
+// eslint-disable-next-line react-refresh/only-export-components -- entry file
 function Stage() {
   const frame = useRef<HTMLIFrameElement>(null)
   const [watch, setWatch] = useState<WatchState>(loadWatch)

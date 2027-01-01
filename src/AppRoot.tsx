@@ -3,6 +3,7 @@ import { RouterProvider } from 'react-router-dom'
 import { router } from './router'
 import { syncConfig } from './auth/authConfig'
 import { AuthContext, INERT, type AuthValue } from './auth/authContext'
+import { isNative } from './native/platform'
 import { ErrorBoundary } from './components/ErrorBoundary'
 
 /**
@@ -11,12 +12,17 @@ import { ErrorBoundary } from './components/ErrorBoundary'
  * The chunk is emitted (and precached) in every build — Rollup can't see the
  * runtime `syncConfig` guard — but a local-only build never *executes* it: the
  * bridge is only rendered when `syncConfig` is set.
+ *
+ * The store apps load their own bridge instead: Auth0's redirect can't return to
+ * a page served from `capacitor://localhost`, so they sign in by emailed code.
  */
-const Auth0Bridge = lazy(() => import('./auth/Auth0Root'))
+const AuthBridge = lazy(() =>
+  isNative() ? import('./auth/PasswordlessRoot') : import('./auth/Auth0Root'),
+)
 
 /**
  * Renders the router right away with an inert (or "configured, still loading")
- * auth context. When sync is enabled, {@link Auth0Bridge} loads in a *sibling*
+ * auth context. When sync is enabled, {@link AuthBridge} loads in a *sibling*
  * subtree and reports the live auth value up via `setAuth`; the router tree's
  * position never changes, so it re-renders with the new context instead of
  * remounting (a remount would flick the just-painted LCP element and defeat the
@@ -39,7 +45,7 @@ export function AppRoot() {
         // hang on a perpetual "Checking your session…" spinner.
         <ErrorBoundary fallback={null} onError={() => setAuth(INERT)}>
           <Suspense fallback={null}>
-            <Auth0Bridge config={syncConfig} onValue={setAuth} />
+            <AuthBridge config={syncConfig} onValue={setAuth} />
           </Suspense>
         </ErrorBoundary>
       )}

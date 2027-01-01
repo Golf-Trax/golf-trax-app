@@ -11,7 +11,21 @@
 import { sync, type GetToken } from './syncClient'
 import { useSyncStore } from './syncStore'
 
-let context: { getToken: GetToken; userId: string } | null = null
+interface SyncContext {
+  getToken: GetToken
+  userId: string
+  /** The server says this account no longer exists. */
+  onAccountDeleted?: () => void
+}
+
+let context: SyncContext | null = null
+
+/**
+ * Accounts being deleted, or already deleted, from this device. Keyed by user
+ * rather than a flag on the context because {@link SyncManager} remounts as the
+ * user moves between screens and would set the context up afresh.
+ */
+const stopped = new Set<string>()
 
 const RETRY_BASE_MS = 5_000
 const RETRY_CAP_MS = 300_000
@@ -42,8 +56,29 @@ function scheduleRetry(): void {
   }, delay)
 }
 
-export function setSyncContext(getToken: GetToken, userId: string): void {
-  context = { getToken, userId }
+export function setSyncContext(
+  getToken: GetToken,
+  userId: string,
+  onAccountDeleted?: () => void,
+): void {
+  context = { getToken, userId, onAccountDeleted }
+}
+
+/** Start no more syncs for this account until {@link allowSync}. */
+export function stopSync(userId: string): void {
+  stopped.add(userId)
+  cancelRetry()
+  useSyncStore.getState().setStatus('stopped')
+}
+
+export function allowSync(userId: string): void {
+  stopped.delete(userId)
+  useSyncStore.getState().setStatus('paused')
+  triggerSync()
+}
+
+export function isSyncStopped(userId: string): boolean {
+  return stopped.has(userId)
 }
 
 export function clearSyncContext(): void {
@@ -57,15 +92,17 @@ export function clearSyncContext(): void {
  * A transient failure schedules a backoff retry; success clears it.
  */
 export function triggerSync(): void {
-  if (!context) return
+  if (!context || stopped.has(context.userId)) return
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     useSyncStore.getState().setStatus('offline')
     return
   }
-  void sync(context.getToken, context.userId).then((status) => {
+  const { getToken, userId, onAccountDeleted } = context
+  void sync(getToken, userId).then((status) => {
     // Only a hard error backs off; "paused" resumes via the online/interval
     // triggers once a token can be obtained again.
     if (status === 'error') scheduleRetry()
     else cancelRetry()
+    if (status === 'signed-out') onAccountDeleted?.()
   })
 }

@@ -24,6 +24,30 @@ import type { SyncConfig } from './authConfig'
 import type { AuthValue } from './authContext'
 
 /**
+ * Set when the session was ended for a deleted account. Auth0 may still hold a
+ * browser session for it, which would sign the user straight back in to an
+ * account that isn't there, so the next sign-in has to ask for an email again.
+ */
+const ASK_AGAIN_KEY = 'golftrax.auth.askAgain'
+
+function askAgain(): boolean {
+  try {
+    return localStorage.getItem(ASK_AGAIN_KEY) !== null
+  } catch {
+    return false
+  }
+}
+
+function setAskAgain(on: boolean): void {
+  try {
+    if (on) localStorage.setItem(ASK_AGAIN_KEY, '1')
+    else localStorage.removeItem(ASK_AGAIN_KEY)
+  } catch {
+    // Storage blocked: sign-in simply behaves as usual.
+  }
+}
+
+/**
  * Lives inside {@link Auth0Provider} (so `useAuth0` works) but renders nothing —
  * it exists only to derive the app's {@link AuthValue} and report it upward.
  * `useAuth0()` returns a fresh object only when the auth state actually changes,
@@ -32,15 +56,26 @@ import type { AuthValue } from './authContext'
 function AuthReporter({ onValue }: { onValue: (value: AuthValue) => void }) {
   const a0 = useAuth0()
   useEffect(() => {
+    if (a0.isAuthenticated) setAskAgain(false)
+  }, [a0.isAuthenticated])
+  useEffect(() => {
     onValue({
       isConfigured: true,
       isLoading: a0.isLoading,
       isAuthenticated: a0.isAuthenticated,
       userId: a0.user?.sub ?? null,
       email: a0.user?.email ?? null,
-      login: () => void a0.loginWithRedirect(),
+      login: () =>
+        void (askAgain()
+          ? a0.loginWithRedirect({ authorizationParams: { prompt: 'login' } })
+          : a0.loginWithRedirect()),
       logout: () =>
         void a0.logout({ logoutParams: { returnTo: window.location.origin } }),
+      endSession: async () => {
+        setAskAgain(true)
+        await a0.logout({ openUrl: false })
+      },
+      needsSignIn: false,
       getToken: async () => {
         try {
           return await a0.getAccessTokenSilently()

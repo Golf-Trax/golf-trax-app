@@ -6,7 +6,13 @@
  * account/sync surface is inert — the app runs exactly like the local-only MVP
  * (PHASE2.md §1, §2). These are public values (a passwordless SPA has no
  * client secret), safe to inline in the bundle.
+ *
+ * The store apps sign in with an email code inside the app, a grant Auth0 refuses
+ * to single-page applications, so they have their own Auth0 application (type
+ * Native) and client id. Without one they are local-only: falling back to the
+ * web client id would show a sign-in that can never succeed.
  */
+import { isNative } from '@/native/platform'
 
 export interface SyncConfig {
   domain: string
@@ -14,9 +20,11 @@ export interface SyncConfig {
   audience: string
 }
 
-function readConfig(): SyncConfig | null {
+export function readConfig(): SyncConfig | null {
   const domain = import.meta.env.VITE_AUTH0_DOMAIN
-  const clientId = import.meta.env.VITE_AUTH0_CLIENT_ID
+  const clientId = isNative()
+    ? (import.meta.env.VITE_AUTH0_NATIVE_CLIENT_ID as string | undefined)
+    : import.meta.env.VITE_AUTH0_CLIENT_ID
   const audience = import.meta.env.VITE_AUTH0_AUDIENCE
   if (!domain || !clientId || !audience) return null
   return { domain, clientId, audience }

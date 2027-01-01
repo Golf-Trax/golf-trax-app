@@ -20,6 +20,10 @@ import {
   type PushAck,
   type SyncRound,
 } from '@/domain/sync'
+import { authHeaders, saysAccountDeleted } from '@/api/accountApi'
+import { forgetScores, notifyScoresChanged } from '@/db/scoreRepo'
+import { apiFetch, untilAborted } from '@/native/http'
+import { clearDeletionIntent } from './deletionIntent'
 import { getSyncState } from './syncState'
 import { useSyncStore, type SyncStatus } from './syncStore'
 
@@ -36,21 +40,27 @@ interface PullResponse {
   resync?: boolean
 }
 
-async function apiFetch(path: string, token: string, init?: RequestInit): Promise<Response> {
-  return fetch(`/api/${path}`, {
-    ...init,
-    headers: {
-      ...(init?.headers ?? {}),
-      // Azure Static Web Apps reserves and overwrites the `Authorization`
-      // header on requests to its managed functions, so the Auth0 bearer never
-      // reaches the backend. Send it in a custom header SWA forwards untouched;
-      // the backend reads this first (and still falls back to Authorization for
-      // local proxy-mode dev, where nothing rewrites it).
-      'X-GolfTrax-Authorization': `Bearer ${token}`,
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-    },
-  })
+/** The server says this account no longer exists (deleted from some device). */
+class AccountDeletedError extends Error {}
+
+async function syncFetch(
+  path: string,
+  token: string,
+  signal: AbortSignal,
+  init?: RequestInit,
+): Promise<Response> {
+  const res = await apiFetch(`/api/sync/${path}`, { ...init, signal, headers: authHeaders(token) })
+  if (await saysAccountDeleted(res)) throw new AccountDeletedError()
+  return res
+}
+
+/**
+ * Called inside each transaction that stores server data, so a sync that was
+ * cancelled while a response was on its way can't put back rounds that a
+ * sign-out or account deletion has just cleared.
+ */
+function throwIfCancelled(signal: AbortSignal): void {
+  if (signal.aborted) throw new Error('sync cancelled')
 }
 
 /**
@@ -64,7 +74,7 @@ export async function prepareMerge(): Promise<void> {
 }
 
 /** Push all completed dirty rounds, paging at the 100-record cap (§11.8). */
-async function pushChanges(token: string, userId: string): Promise<void> {
+async function pushChanges(token: string, userId: string, signal: AbortSignal): Promise<void> {
   const dirty = await db.rounds.where('dirty').equals(1).toArray()
   const pushable = pushableRounds(dirty)
   for (let i = 0; i < pushable.length; i += SYNC_PAGE_LIMIT) {
@@ -73,7 +83,7 @@ async function pushChanges(token: string, userId: string): Promise<void> {
     const snapshots = new Map(
       page.map((r) => [r.id, { updatedAt: r.updatedAt, deletedAt: r.deletedAt }]),
     )
-    const res = await apiFetch('sync/push', token, {
+    const res = await syncFetch('push', token, signal, {
       method: 'POST',
       body: JSON.stringify({ rounds: page.map(toSyncPayload) }),
     })
@@ -81,6 +91,7 @@ async function pushChanges(token: string, userId: string): Promise<void> {
     const { results } = (await res.json()) as PushResponse
 
     await db.transaction('rw', db.rounds, async () => {
+      throwIfCancelled(signal)
       for (const ack of results) {
         const current = (await db.rounds.get(ack.id)) ?? null
         if (!current) continue
@@ -100,7 +111,7 @@ async function pushChanges(token: string, userId: string): Promise<void> {
 }
 
 /** Pull remote changes since the cursor and apply LWW, paging until drained. */
-async function pullChanges(token: string, userId: string): Promise<void> {
+async function pullChanges(token: string, userId: string, signal: AbortSignal): Promise<void> {
   const start = await getSyncState()
   // Keyset pagination over the server's total `(serverTs, id)` order. `sinceTs`
   // seeds from the persisted cursor (server-owned `serverTs`, epoch ms); the
@@ -113,9 +124,10 @@ async function pullChanges(token: string, userId: string): Promise<void> {
   let sinceTs = start.userId === userId ? start.lastPulledTs : 0
   let sinceId = ''
   for (;;) {
-    const res = await apiFetch(
-      `sync/pull?since=${sinceTs}&sinceId=${encodeURIComponent(sinceId)}&limit=${SYNC_PAGE_LIMIT}`,
+    const res = await syncFetch(
+      `pull?since=${sinceTs}&sinceId=${encodeURIComponent(sinceId)}&limit=${SYNC_PAGE_LIMIT}`,
       token,
+      signal,
     )
     if (!res.ok) throw new Error(`pull failed: ${res.status}`)
     const data = (await res.json()) as PullResponse
@@ -124,10 +136,11 @@ async function pullChanges(token: string, userId: string): Promise<void> {
       // Cursor older than the tombstone TTL (§11.3): drop this account's synced
       // rounds and restart from 0. Local-only rounds are preserved.
       await db.transaction('rw', db.rounds, db.syncState, async () => {
+        throwIfCancelled(signal)
         await db.rounds.filter((r) => r.owner === userId).delete()
         await db.syncState.put({ id: 'sync', userId, lastPulledTs: 0 })
       })
-      return pullChanges(token, userId) // restart the run from the reset cursor
+      return pullChanges(token, userId, signal) // restart the run from the reset cursor
     }
 
     const remote = data.rounds ?? []
@@ -136,6 +149,7 @@ async function pullChanges(token: string, userId: string): Promise<void> {
     // never leave the cursor ahead of the applied data (§11.4). The cursor only
     // moves forward (monotonic) even if a concurrent write already advanced it.
     await db.transaction('rw', db.rounds, db.syncState, async () => {
+      throwIfCancelled(signal)
       for (const r of remote) {
         const local = (await db.rounds.get(r.id)) ?? null
         const { round, changed } = applyPull(local, r, userId)
@@ -173,18 +187,64 @@ export async function reapTombstones(nowMs = Date.now()): Promise<void> {
  * makes sign-out safe on a shared device — one account's synced rounds never
  * linger into another's session — and is safe because those rounds live on the
  * server and re-pull on next sign-in.
+ *
+ * Their score logs go too, or a watch still holding one of these rounds would
+ * hand it back to whoever uses the phone next (docs/MOBILE.md §5).
  */
 export async function clearAccountRounds(): Promise<void> {
-  await db.transaction('rw', db.rounds, db.syncState, async () => {
-    await db.rounds.filter((r) => typeof r.owner === 'string' && r.owner !== 'local').delete()
-    await db.syncState.put({ id: 'sync', userId: null, lastPulledTs: 0 })
-  })
+  cancelSync()
+  const cleared = await db.transaction(
+    'rw',
+    [db.rounds, db.syncState, db.scoreOps, db.linkState],
+    async () => {
+      const ids = await db.rounds.filter(isAccountOwned).primaryKeys()
+      await removeRounds(ids)
+      await db.syncState.put({ id: 'sync', userId: null, lastPulledTs: 0 })
+      return ids
+    },
+  )
+  // One may have started while the transaction ran.
+  cancelSync()
+  cleared.forEach(notifyScoresChanged)
+}
+
+/** Whether a round belongs to an account (§11.5), as opposed to this device. */
+export function isAccountOwned(r: Round): boolean {
+  return typeof r.owner === 'string' && r.owner !== 'local'
+}
+
+/** Delete rounds and their score logs. Call inside a transaction over both. */
+export async function removeRounds(ids: string[]): Promise<void> {
+  await db.rounds.bulkDelete(ids)
+  for (const id of ids) await forgetScores(id)
 }
 
 // Single-flight: coalesce concurrent triggers into one in-flight round-trip.
-let inFlight: Promise<SyncStatus> | null = null
+let inFlight: { promise: Promise<SyncStatus>; abort: AbortController } | null = null
 
-async function runSync(getToken: GetToken, userId: string): Promise<SyncStatus> {
+/** Abandon the sync in progress, if any: it stores nothing from here on. */
+export function cancelSync(): void {
+  inFlight?.abort.abort()
+}
+
+/**
+ * Wait for the sync in progress to end, cancelling it after `graceMs`. The grace
+ * lets a push that has already left be answered rather than land on the server
+ * after whatever the caller does next.
+ */
+export async function settleSync(graceMs: number): Promise<void> {
+  const current = inFlight
+  if (!current) return
+  const timer = setTimeout(() => current.abort.abort(), graceMs)
+  await current.promise
+  clearTimeout(timer)
+}
+
+async function runSync(
+  getToken: GetToken,
+  userId: string,
+  signal: AbortSignal,
+): Promise<SyncStatus> {
   const store = useSyncStore.getState()
   // Acquire the token in its own try so a provider that *rejects* is treated as
   // "no valid token" — the same case a null return covers (§9) — rather than
@@ -194,10 +254,12 @@ async function runSync(getToken: GetToken, userId: string): Promise<SyncStatus> 
   // token; only a genuine push/pull failure below is a backoff-worthy `error`.
   let token: string | null
   try {
-    token = await getToken()
+    token = await untilAborted(getToken(), signal)
   } catch {
     token = null
   }
+  // Cancelled: say nothing, whoever cancelled owns the status now.
+  if (signal.aborted) return 'paused'
   if (!token) {
     // No valid token (offline/expired) — sync paused, app keeps working (§4).
     store.setStatus('paused')
@@ -205,12 +267,19 @@ async function runSync(getToken: GetToken, userId: string): Promise<SyncStatus> 
   }
   store.setStatus('syncing')
   try {
-    await pushChanges(token, userId)
-    await pullChanges(token, userId)
+    await pushChanges(token, userId, signal)
+    await pullChanges(token, userId, signal)
     await reapTombstones()
+    if (signal.aborted) return 'paused'
+    clearDeletionIntent()
     store.markSynced(Date.now())
     return 'synced'
-  } catch {
+  } catch (err) {
+    if (signal.aborted) return 'paused'
+    if (err instanceof AccountDeletedError) {
+      store.setStatus('signed-out')
+      return 'signed-out'
+    }
     store.setStatus('error')
     return 'error'
   }
@@ -219,12 +288,15 @@ async function runSync(getToken: GetToken, userId: string): Promise<SyncStatus> 
 /**
  * Run a push-then-pull round-trip for `userId`. Best-effort and idempotent;
  * concurrent calls coalesce into the single in-flight run. Resolves to the
- * final status so callers can drive retry/backoff.
+ * final status so callers can drive retry/backoff; `signed-out` means the server
+ * reported the account deleted.
  */
 export function sync(getToken: GetToken, userId: string): Promise<SyncStatus> {
-  if (inFlight) return inFlight
-  inFlight = runSync(getToken, userId).finally(() => {
+  if (inFlight) return inFlight.promise
+  const abort = new AbortController()
+  const promise = runSync(getToken, userId, abort.signal).finally(() => {
     inFlight = null
   })
-  return inFlight
+  inFlight = { promise, abort }
+  return promise
 }
