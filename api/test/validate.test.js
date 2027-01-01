@@ -125,3 +125,10 @@ test('never refuses a deletion over bad hole values', () => {
   assert.equal(clean.holes.length, 1)
   assert.equal('score' in clean.holes[0], false)
 })
+
+test('keeps the removed-duplicate mark on a tombstone only', () => {
+  const deletedAt = '2027-01-01T00:00:00.000Z'
+  assert.equal(validateRound(round({ deletedAt, deduped: 'r0' })).deduped, 'r0')
+  assert.equal(validateRound(round({ deduped: 'r0' })).deduped, undefined)
+  assert.equal(validateRound(round({ deletedAt, deduped: 1 })).deduped, undefined)
+})

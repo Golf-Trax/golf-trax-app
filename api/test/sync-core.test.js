@@ -67,6 +67,21 @@ test('decidePush: re-delete is an idempotent no-op (no version bump)', () => {
   })
 })
 
+test('decidePush: removing an identical copy needs the exact version', () => {
+  const removal = (version) => ({ version, deletedAt: 't', deduped: 'r1' })
+  assert.deepEqual(decidePush(removal(5), { version: 5 }), {
+    accepted: true,
+    version: 6,
+    deleted: true,
+  })
+  assert.deepEqual(decidePush(removal(4), { version: 5 }), {
+    accepted: false,
+    version: 5,
+    deleted: false,
+  })
+  assert.equal(decidePush(removal(0), { version: 1 }).accepted, false)
+})
+
 test('isCursorStale: TTL boundary', () => {
   const now = Date.parse('2026-07-28T00:00:00.000Z')
   assert.equal(isCursorStale(now - (TOMBSTONE_TTL_DAYS - 1) * 86_400_000, now), false)

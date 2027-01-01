@@ -87,7 +87,10 @@ const pushHandler = requireAuth(async (request, context, { userId }) => {
         if (err.code !== 404) throw err
       }
 
-      const decision = decidePush({ version: base, deletedAt: clean.deletedAt }, stored)
+      const decision = decidePush(
+        { version: base, deletedAt: clean.deletedAt, deduped: clean.deduped },
+        stored,
+      )
       if (!decision.accepted) {
         results.push({
           id: clean.id,

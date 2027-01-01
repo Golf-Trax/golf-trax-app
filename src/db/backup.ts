@@ -7,6 +7,7 @@
  * touches Dexie.
  */
 import { db } from './db'
+import { removeDuplicateRounds } from './duplicates'
 import {
   type Backup,
   type BackupData,
@@ -44,6 +45,13 @@ export interface ImportResult {
  * failure rolls back cleanly rather than leaving a half-restored store.
  */
 export async function importBackup(data: BackupData): Promise<ImportResult> {
+  const result = await mergeBackup(data)
+  // Filling in a round can make it say the same as a copy of it.
+  await removeDuplicateRounds()
+  return result
+}
+
+function mergeBackup(data: BackupData): Promise<ImportResult> {
   return db.transaction('rw', db.courses, db.rounds, db.profile, db.syncState, async () => {
     const result: ImportResult = {
       courses: 0,

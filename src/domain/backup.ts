@@ -198,6 +198,7 @@ function validateRound(v: unknown): Round | null {
   round.owner = typeof v.owner === 'string' ? v.owner : 'local'
   if (typeof v.deletedAt === 'string') round.deletedAt = v.deletedAt
   else delete round.deletedAt
+  if (typeof v.deduped !== 'string' || !round.deletedAt) delete round.deduped
   if (Number.isFinite(v.version)) round.version = v.version as number
   else delete round.version
   if (typeof v.serverUpdatedAt === 'string') round.serverUpdatedAt = v.serverUpdatedAt

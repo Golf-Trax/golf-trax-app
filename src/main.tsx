@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client'
 import { router } from './router'
 import { AppRoot } from './AppRoot'
 import { recoverUnsaved } from './db/unsaved'
+import { removeDuplicateRounds } from './db/duplicates'
 import { registerServiceWorker } from './pwa/registerServiceWorker'
 import { protectStoredRounds } from './pwa/persistentStorage'
 import { initAnalytics, loadGtagScript } from './analytics/gtag'
@@ -11,8 +12,12 @@ import './index.css'
 
 const rootEl = document.getElementById('root')!
 
-// Finish any save that a refresh or close cut off last time.
-recoverUnsaved().catch((err) => console.error('Failed to recover unsaved edits', err))
+// Finish any save that a refresh or close cut off last time, then drop copies of
+// a round that have come to say the same thing.
+recoverUnsaved()
+  .catch((err) => console.error('Failed to recover unsaved edits', err))
+  .then(() => removeDuplicateRounds())
+  .catch((err) => console.error('Failed to remove duplicate rounds', err))
 
 // Register the SW and keep pinned home-screen installs current (autoUpdate
 // reloads once a new version is found; this triggers the check on foreground).

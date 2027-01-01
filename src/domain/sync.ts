@@ -19,7 +19,7 @@
  *    concurrent edit at the same-or-older base (§11.2) and is never resurrected.
  */
 import type { Round } from '@/db/types'
-import { asCopy, asRestoredCopy, sameContent, sameCourse } from './restore'
+import { asCopy, asRestoredCopy, contentKey, sameContent, sameCourse } from './restore'
 
 /** Tombstones are retained 90 days, then GC'd; older cursors force a full resync (§11.3). */
 export const TOMBSTONE_TTL_DAYS = 90
@@ -35,6 +35,8 @@ export type SyncRound = Omit<Round, 'dirty' | 'owner' | 'restored' | 'refused' |
 export interface Versioned {
   version?: number
   deletedAt?: string
+  /** Set on a tombstone that only removes an identical copy (§11.14). */
+  deduped?: string
 }
 
 /** Missing/NaN version means "never synced" → sorts below any real version. */
@@ -70,6 +72,8 @@ export interface PushResult {
  *  - Normal edit → accept only if base === stored version (optimistic
  *    concurrency); an edit can never resurrect a tombstone; a stale base is
  *    rejected so the client pulls and re-applies.
+ *  - Removing an identical copy (`deduped`, §11.14) does **not** win: it is
+ *    accepted only against the very version the client compared.
  */
 export function decidePush(incoming: Versioned, stored: Versioned | null): PushResult {
   const incomingDeleted = isTombstone(incoming)
@@ -88,6 +92,10 @@ export function decidePush(incoming: Versioned, stored: Versioned | null): PushR
       // Idempotent re-delete (e.g. a lost-ack retry): keep the version steady.
       return { accepted: true, version: storedV, deleted: true }
     }
+    // Removing a duplicate must not take an edit the client never saw with it.
+    if (incoming.deduped && base !== storedV) {
+      return { accepted: false, version: storedV, deleted: false }
+    }
     // Delete wins over a same-or-older edit; never resurrected later (§11.2).
     if (base <= storedV) return { accepted: true, version: storedV + 1, deleted: true }
     // Client claims a base ahead of the server — an anomaly; reject.
@@ -105,6 +113,21 @@ export function decidePush(incoming: Versioned, stored: Versioned | null): PushR
 }
 
 // --- Client: apply a pulled record to the local store --------------------
+
+/**
+ * What `Round.sent` records of a pushed copy. The time alone does not identify
+ * it: a restore elsewhere can add a note to the same round without changing it.
+ */
+export function sentMark(round: Round): string {
+  return `${round.updatedAt}\n${contentKey(round)}`
+}
+
+/** Whether `remote` is a copy this device sent itself. */
+function isOwnWrite(local: Round, remote: Round): boolean {
+  const mark = sentMark(remote)
+  // A bare time is what rows written before `sentMark` hold.
+  return !!local.sent?.some((s) => s === mark || s === remote.updatedAt)
+}
 
 export interface ApplyResult {
   /** The round the local store should hold. */
@@ -152,7 +175,9 @@ export function applyPull(local: Round | null, remote: SyncRound, accountId: str
     return c
   }
 
-  if (local.restored && !local.deletedAt && isTombstone(remote)) {
+  // Removing a copy identical to this one takes nothing from it.
+  const onlyDeduped = !!remote.deduped && sameContent(local, remote as Round)
+  if (local.restored && !local.deletedAt && isTombstone(remote) && !onlyDeduped) {
     return { round: applied(), changed: true, revived: { ...asRestoredCopy(local), owner } }
   }
 
@@ -173,7 +198,8 @@ export function applyPull(local: Round | null, remote: SyncRound, accountId: str
   // An unpushed delete is not undone by an edit made elsewhere (§11.2); rebase
   // it so the next push is accepted.
   if (isTombstone(local)) {
-    return local.dirty === 1 && !isTombstone(remote)
+    // Removing a duplicate is not a delete anyone asked for: an edit wins.
+    return local.dirty === 1 && !isTombstone(remote) && !local.deduped
       ? { round: { ...local, version: rv }, changed: true }
       : { round: applied(), changed: true }
   }
@@ -182,7 +208,7 @@ export function applyPull(local: Round | null, remote: SyncRound, accountId: str
   if (!unpushed) return { round: applied(), changed: true }
 
   // Our own earlier write coming back: the local copy is simply newer.
-  if (!isTombstone(remote) && local.sent?.includes(remote.updatedAt)) {
+  if (!isTombstone(remote) && isOwnWrite(local, remote as Round)) {
     return { round: { ...local, version: rv, owner, dirty: 1 }, changed: true }
   }
   if (sameContent(local, remote as Round)) return { round: applied(), changed: true }

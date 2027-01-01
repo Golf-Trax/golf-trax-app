@@ -4,6 +4,7 @@
  */
 import { db } from './db'
 import { markCoursePlayed } from './coursesRepo'
+import { removeDuplicateRounds } from './duplicates'
 import type { Gender, Round, RoundLength } from './types'
 import type { ApiCourse } from '@/api/types'
 import { findTee, formatCourseName } from '@/domain/course'
@@ -72,6 +73,13 @@ export async function saveRound(round: Round): Promise<void> {
 }
 
 /**
+ * An edit to a round that was just removed as a duplicate brings it back: it is
+ * no longer one, and the golfer was looking at it.
+ */
+const revival = (round: Round | undefined) =>
+  round?.deduped ? { deletedAt: undefined, deduped: undefined } : {}
+
+/**
  * Patch holes within a round, re-deriving GIR and refreshing totals. Works on
  * both drafts and finalized rounds, and never changes `status`, notes or sync
  * bookkeeping. The read and the write share one transaction so that
@@ -90,17 +98,21 @@ export async function updateHolesInRound(id: string, patches: HolePatch[]): Prom
       updatedAt: new Date().toISOString(),
       dirty: 1,
       restored: undefined,
+      ...revival(round),
     })
   })
 }
 
 /** Update a round's free-text notes. */
 export async function updateRoundNotes(id: string, notes: string): Promise<void> {
-  await db.rounds.update(id, {
-    notes,
-    updatedAt: new Date().toISOString(),
-    dirty: 1,
-    restored: undefined,
+  await db.transaction('rw', db.rounds, async () => {
+    await db.rounds.update(id, {
+      notes,
+      updatedAt: new Date().toISOString(),
+      dirty: 1,
+      restored: undefined,
+      ...revival(await db.rounds.get(id)),
+    })
   })
 }
 
@@ -155,6 +167,8 @@ export async function finalizeRound(id: string): Promise<void> {
     return current
   })
   await markCoursePlayed(round.courseId, new Date(round.date))
+  // The round is saved; tidying up must not make that look like it failed.
+  await removeDuplicateRounds().catch((err) => console.error('Failed to remove duplicates', err))
 }
 
 /**

@@ -10,6 +10,7 @@ import { setSyncUser } from './syncState'
 import { clearForSignOut, clearSyncContext } from './controller'
 import { useSyncStore } from './syncStore'
 import { importBackup } from '@/db/backup'
+import { parseBackup } from '@/domain/backup'
 import { useActiveRound } from '@/store/activeRound'
 import { deleteRound, finalizeRound, updateRoundNotes } from '@/db/roundsRepo'
 
@@ -1106,5 +1107,211 @@ describe('a hand-entered course numbered differently on two devices', () => {
     )
     await sync(getToken, USER)
     expect(await db.rounds.get('r1')).toMatchObject({ courseId: 'manual-2', notes: 'theirs' })
+  })
+})
+
+/** Several phones on one account, each with its own store, sharing the server. */
+function phones() {
+  const saved = new Map<string, { rounds: Round[]; state: unknown[] }>()
+  let current = ''
+  let tick = 0
+  const use = async (name: string) => {
+    if (current) {
+      saved.set(current, {
+        rounds: await db.rounds.toArray(),
+        state: await db.syncState.toArray(),
+      })
+    }
+    await db.rounds.clear()
+    await db.syncState.clear()
+    await db.rounds.bulkPut(saved.get(name)?.rounds ?? [])
+    await db.syncState.bulkPut((saved.get(name)?.state ?? []) as never)
+    current = name
+  }
+  const later = () => vi.setSystemTime(NOW_MS + ++tick * 1000)
+  return {
+    use,
+    later,
+    async syncAs(name: string) {
+      await use(name)
+      later()
+      await sync(getToken, USER)
+    },
+    /** A and B both hold the synced round r1. */
+    async share(overrides: Partial<Round> = {}) {
+      current = 'A'
+      await db.rounds.add(round(overrides))
+      for (const name of ['A', 'B']) await this.syncAs(name)
+    },
+    async live() {
+      return (await db.rounds.toArray())
+        .filter((r) => !r.deletedAt)
+        .map((r) => [r.id, r.holes.map((h) => h.score ?? null), r.notes ?? ''])
+        .sort()
+    },
+  }
+}
+
+const serverLive = () =>
+  [...server.docs.values()]
+    .filter((d) => !d.deletedAt)
+    .map((d) => [d.id, (d as unknown as Round).holes.map((h) => h.score ?? null), d.notes ?? ''])
+    .sort()
+
+const card = (...scores: (number | undefined)[]) =>
+  scores.map((score, i) => ({
+    holeNumber: i + 1,
+    par: 4,
+    handicap: i + 1,
+    yardage: 400,
+    ...(score === undefined ? {} : { score }),
+  }))
+
+const score = (index: number, value: number) =>
+  updateHolesInRound('r1', [{ index, patch: { score: value } }])
+
+const backupOfThisPhone = async () =>
+  JSON.stringify({ app: 'golftrax', schemaVersion: 1, data: { rounds: await db.rounds.toArray() } })
+
+const restore = async (file: string) => importBackup(parseBackup(file).backup.data)
+
+describe('identical copies of a round converge to one', () => {
+  /** B changes hole 1 offline and its backup is restored on A: A keeps both. */
+  async function restoredOnA() {
+    const p = phones()
+    await p.share({ holes: card(4) })
+    await p.use('B')
+    p.later()
+    await score(0, 7)
+    const file = await backupOfThisPhone()
+    await p.use('A')
+    await restore(file)
+    expect(await p.live()).toEqual([
+      ['r1', [4], ''],
+      ['r1~1', [7], ''],
+    ])
+    return p
+  }
+
+  it.each([
+    ['B', 'A', 'B', 'A'],
+    ['A', 'B', 'A', 'B'],
+  ])('after a restore, syncing %s %s %s %s', async (...order) => {
+    const p = await restoredOnA()
+    for (const name of order) await p.syncAs(name)
+    const one = [['r1', [7], '']]
+    expect(serverLive()).toEqual(one)
+    for (const name of ['A', 'B', 'C']) {
+      await p.syncAs(name)
+      expect(await p.live()).toEqual(one)
+    }
+  })
+
+  it('keeps an edit made to the spare copy elsewhere', async () => {
+    const p = await restoredOnA()
+    await p.syncAs('A') // sends r1~1
+    await p.syncAs('C')
+    p.later()
+    await updateRoundNotes('r1~1', 'mine')
+    await p.syncAs('B') // r1 catches up on the server
+    await p.syncAs('A') // removes the spare
+    for (const name of ['C', 'A', 'B', 'C']) await p.syncAs(name)
+    expect(serverLive().map((r) => [r[1], r[2]])).toEqual(
+      expect.arrayContaining([
+        [[7], ''],
+        [[7], 'mine'],
+      ]),
+    )
+    expect(serverLive()).toHaveLength(2)
+  })
+
+  it('keeps one when the original is deleted on a phone that had not heard', async () => {
+    const p = await restoredOnA()
+    await p.syncAs('A')
+    await p.syncAs('C') // holds r1 = 4 and r1~1 = 7
+    p.later()
+    await deleteRound('r1') // the golfer keeps the 7
+    await p.syncAs('B')
+    await p.syncAs('A')
+    for (const name of ['C', 'A', 'B', 'C']) await p.syncAs(name)
+    expect(serverLive().map((r) => r[1])).toEqual([[7]])
+    expect((await p.live()).map((r) => r[1])).toEqual([[7]])
+  })
+
+  it('adds nothing when the same backup is restored again', async () => {
+    const p = await restoredOnA()
+    await p.use('B')
+    const file = await backupOfThisPhone()
+    for (const name of ['B', 'A', 'B', 'A']) await p.syncAs(name)
+    await restore(file)
+    expect(await p.live()).toEqual([['r1', [7], '']])
+  })
+
+  it('brings a removed copy back for an edit that was on its way to it', async () => {
+    const p = await restoredOnA()
+    await p.syncAs('A')
+    await p.syncAs('B')
+    await p.syncAs('A')
+    expect(await p.live()).toEqual([['r1', [7], '']])
+    p.later()
+    await updateRoundNotes('r1~1', 'typed late')
+    await p.syncAs('A')
+    await p.syncAs('A')
+    expect(serverLive().map((r) => r[2]).sort()).toEqual(['', 'typed late'])
+  })
+
+  it('removes a saved draft copy that says the same as the saved round', async () => {
+    await db.rounds.add(round({ holes: card(4) }))
+    await db.rounds.add(round({ id: 'r1~1', status: 'draft', holes: card(4) }))
+    await finalizeRound('r1~1')
+    expect((await db.rounds.toArray()).filter((r) => !r.deletedAt).map((r) => r.id)).toEqual(['r1'])
+    await sync(getToken, USER)
+    await sync(getToken, USER)
+    expect(serverLive().map((r) => r[0])).toEqual(['r1'])
+  })
+})
+
+describe('a note added elsewhere survives a restore and a later sync', () => {
+  it('is not mistaken for this phone own write', async () => {
+    const p = phones()
+    await p.share({ holes: card(4, undefined) })
+    await p.use('B')
+    p.later()
+    await updateRoundNotes('r1', 'FROM-B')
+    await p.syncAs('B')
+
+    await p.use('A')
+    p.later()
+    await score(1, 5)
+    const online = global.fetch
+    global.fetch = vi.fn(async () => {
+      throw new Error('no signal')
+    }) as unknown as typeof fetch
+    await sync(getToken, USER)
+    global.fetch = online
+    const file = await backupOfThisPhone()
+
+    await p.use('B')
+    await restore(file)
+    await p.syncAs('B')
+
+    await p.use('A')
+    p.later()
+    await updateRoundNotes('r1', 'FROM-A')
+    await p.syncAs('A')
+    await p.syncAs('A')
+
+    expect(serverLive().map((r) => r[2]).sort()).toEqual(['FROM-A', 'FROM-B'])
+  })
+})
+
+describe('signing out with another account rounds on the device', () => {
+  it('neither warns about nor deletes what this account cannot push', async () => {
+    await setSyncUser(USER)
+    await db.rounds.add(round({ id: 'theirs', owner: 'auth0|other', dirty: 1 }))
+    await db.rounds.add(round({ id: 'mine', owner: USER, version: 1, dirty: 0 }))
+    server.seed({ id: 'mine', version: 1 })
+    expect(await clearForSignOut(getToken, USER)).toBe(0)
+    expect((await db.rounds.toArray()).map((r) => r.id)).toEqual(['theirs'])
   })
 })

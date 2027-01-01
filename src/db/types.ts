@@ -95,6 +95,12 @@ export interface Round {
    */
   deletedAt?: string
   /**
+   * Set on a tombstone that removed an identical copy of a round: the id of the
+   * copy that stayed (PHASE2.md §11.14). Nobody asked for this delete, so it
+   * yields to any edit or delete that gets there first. Sent to the server.
+   */
+  deduped?: string
+  /**
    * `'local'` for rounds created before/without sign-in; the `userId` once the
    * round belongs to an account. Drives the logout rule (§11.5): on logout we
    * clear rounds whose `owner` is a userId and keep `owner === 'local'`.
@@ -118,9 +124,10 @@ export interface Round {
    */
   refused?: 1
   /**
-   * `updatedAt` of each copy pushed without an accepted reply yet. Lets a pull
-   * recognise our own write (lost reply) instead of treating it as another
-   * device's edit. Local-only; never sent.
+   * A mark (see `sentMark`) of each copy pushed without an accepted reply yet.
+   * Lets a pull recognise our own write (lost reply) instead of treating it as
+   * another device's edit. Older rows hold bare `updatedAt` values. Local-only;
+   * never sent.
    */
   sent?: string[]
 }
