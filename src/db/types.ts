@@ -162,7 +162,9 @@ export interface ShareRecord {
 /** Small device-local facts about the watch link. Never synced or backed up. */
 export interface LinkState {
   /** `'device'` (this install's op id), `'inbox:…'` (a message from a newer
-   * watch app, kept until an update can read it), or `'gone:<roundId>'`. */
+   * watch app, kept until an update can read it), `'gone:<roundId>'` (deleted),
+   * `'cleared:<roundId>'` (its owner signed out) or `'revoke:<shareId>'` (a share
+   * link still to be taken down; `value` is its revoke token). */
   id: string
   value: string
   at: number

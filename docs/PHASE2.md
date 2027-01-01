@@ -365,6 +365,12 @@ A server-authoritative version removes clock skew *and* the equal-timestamp tie
 (§11.2) in one move. (The pull cursor is server-side too — a server-stamped
 `serverTs`, §5.1a — so only winner-selection needed fixing.)
 
+**Except for unsent scores:** a newer pulled version no
+longer replaces a dirty local round that has a score log. The two are merged hole
+by hole and pushed again; see `docs/MOBILE.md` §4. Versions still decide whether a
+push is accepted, and everything but the scores still follows LWW. This is
+client-only, so `api/src/sync-core.js` has no counterpart.
+
 ### 11.2 Delete wins; equal versions are deterministic
 
 **Decision:** a tombstone beats a concurrent non-tombstone edit at the same or
@@ -381,6 +387,8 @@ resync** (server signals this on `pull`) instead of trusting a delta.
 **Why:** without a TTL, `pull` payloads grow forever (rising RU cost). With a
 TTL but no resync rule, a long-offline device never learns of a delete and
 re-pushes the round as alive — delete resurrection. The resync rule closes that.
+Rounds the server hasn't taken (`dirty`) are kept through a resync and reconciled
+with whatever the pull from 0 returns.
 
 ### 11.4 Two races: compare-and-clear + transactional cursor
 
@@ -399,6 +407,9 @@ in 2b backfills existing rows to `'local'`). On logout, clear rounds where
 `owner` is a `userId`; keep `owner === 'local'` rounds. On first push after
 sign-in, account-adopted local rounds have their `owner` rewritten to the
 `userId` (§6.4).
+
+Before clearing, sign-out tries one sync (10 s at most). If rounds still have
+unsaved changes it says how many and lets the user stay signed in.
 
 **Why put the field in 2b, not 2c:** the logout *behavior* is 2c, but the *field*
 must exist in the `version(2)` migration or we pay for a second migration later.

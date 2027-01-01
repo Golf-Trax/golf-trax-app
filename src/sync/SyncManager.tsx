@@ -11,6 +11,8 @@ import { useAuth } from '@/auth/authContext'
 import { useOnlineStatus } from '@/hooks/useOnlineStatus'
 import { handleAccountDeleted } from './accountDeletion'
 import { setSyncContext, clearSyncContext, isSyncStopped, triggerSync } from './controller'
+import { settleOtherAccounts } from './otherAccounts'
+import { retryRevocations } from './shareRevocation'
 import { prepareMerge, type GetToken } from './syncClient'
 import { setSyncUser } from './syncState'
 import { useSyncStore } from './syncStore'
@@ -18,7 +20,7 @@ import { useSyncStore } from './syncStore'
 const INTERVAL_MS = 60_000
 
 export function SyncManager() {
-  const { isConfigured, isAuthenticated, userId, getToken, endSession } = useAuth()
+  const { isConfigured, isAuthenticated, userId, email, getToken, endSession } = useAuth()
   const online = useOnlineStatus()
   const setStatus = useSyncStore((s) => s.setStatus)
 
@@ -28,6 +30,8 @@ export function SyncManager() {
   getTokenRef.current = getToken
   const endSessionRef = useRef(endSession)
   endSessionRef.current = endSession
+  const emailRef = useRef(email)
+  emailRef.current = email
 
   // Auth lifecycle: point the engine at the account, run the first-login merge,
   // and do an initial sync (§6.4, §6.5).
@@ -50,6 +54,7 @@ export function SyncManager() {
     if (isSyncStopped(userId)) return
     let cancelled = false
     void (async () => {
+      await settleOtherAccounts(userId, emailRef.current)
       await setSyncUser(userId)
       await prepareMerge()
       if (!cancelled) triggerSync()
@@ -65,6 +70,11 @@ export function SyncManager() {
     if (online) triggerSync()
     else if (!isSyncStopped(userId)) setStatus('offline')
   }, [online, isConfigured, isAuthenticated, userId, setStatus])
+
+  // Links left over from a deleted account. Signed in or not: they need no account.
+  useEffect(() => {
+    if (isConfigured && online) void retryRevocations()
+  }, [isConfigured, online])
 
   // Light foreground interval.
   useEffect(() => {

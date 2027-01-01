@@ -78,7 +78,7 @@ mark the round dirty so cloud sync sends them.
 Applying new ops to a stored round touches **only the hole+fields those ops name**,
 so a cloud pull that changed hole 3 is not undone by a late watch op for hole 4.
 
-## 4. Scores without ops
+## 4. Scores without ops, and scores from the cloud
 
 Rounds from before this feature, or changed by a cloud pull, have values no op
 explains. Before publishing, or before the first op on a round, the phone runs
@@ -86,6 +86,26 @@ explains. Before publishing, or before the first op on a round, the phone runs
 device:"base", over:[]}`; a value that differs from the winner gets a normal op
 over the heads. Base ids are deterministic so running it twice adds nothing.
 (`base-…` is the only id form allowed besides 16 hex digits.)
+
+A cloud pull replaces the whole card, except when that would lose scores: the
+pulled round is newer, neither copy is deleted, and the local one has unsent edits
+and ops. Then `mergePull` (`src/domain/sync.ts`) goes hole by hole. Where the cards
+differ:
+
+- the cloud is blank → the local score stays;
+- the log already holds the cloud's value → the cloud is repeating something this
+  phone has since replaced, or already shows as a conflict; the local score stays;
+- otherwise another device entered it → it becomes an op from `p-c10d0000` ("Other
+  device") with `over: []`, `t` = the cloud round's `updatedAt`, and an id built
+  from the version, hole, field and value. §3 then picks the winner and the player
+  sees both.
+
+The merged round takes the cloud's version, stays dirty and is pushed in the same
+sync. Repeating a pull changes nothing. The author id is phone-shaped so that watch
+apps need no change to accept it; they call it the phone.
+
+One thing this can't see: another device deliberately setting a score *back* to a
+value this phone has replaced looks the same as an old copy, and the phone's stays.
 
 ## 5. Messages
 
@@ -125,6 +145,10 @@ a phone that lost it. Unknown `v` → ignore the whole message and keep it.
   publishes again, once for each such gap.
 - Receiving a round the phone has never heard of creates it from the seed.
   Receiving a deleted one does nothing.
+- Signing out clears the account's rounds but does **not** list them in `gone`: the
+  watch may hold scores the phone never got. The phone marks each `cleared:<id>`, so
+  the watch can't re-create it for whoever uses the phone next. Pulling the round
+  again, when its owner is back, removes the mark and the watch's scores merge in.
 
 iOS: `updateApplicationContext` (+ `sendMessage` when reachable, `transferFile`
 over 50 KB). A failed send is retried after 5, 30, 120 and 600 seconds, then at the

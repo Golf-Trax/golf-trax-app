@@ -4,8 +4,8 @@
  * deleting the account and this device hearing so, the next sync gets a 410 and
  * this is how their "keep my rounds" is still honoured.
  *
- * A successful sync proves the account is alive and clears it, so a choice from
- * an attempt that never went through can't be applied later.
+ * It is cleared by any answer that proves nothing was deleted, and by a successful
+ * sync, so while one is saved the account may or may not exist.
  */
 export type LocalRoundsChoice = 'keep' | 'erase'
 
@@ -19,17 +19,23 @@ export function saveDeletionIntent(userId: string, choice: LocalRoundsChoice): v
   }
 }
 
-export function readDeletionIntent(userId: string): LocalRoundsChoice | null {
+function read(): { userId?: string; choice?: string } | null {
   try {
-    const saved = JSON.parse(localStorage.getItem(KEY) ?? 'null') as {
-      userId?: string
-      choice?: string
-    } | null
-    if (saved?.userId !== userId) return null
-    return saved.choice === 'keep' || saved.choice === 'erase' ? saved.choice : null
+    return JSON.parse(localStorage.getItem(KEY) ?? 'null') as ReturnType<typeof read>
   } catch {
     return null
   }
+}
+
+export function readDeletionIntent(userId: string): LocalRoundsChoice | null {
+  const saved = read()
+  if (saved?.userId !== userId) return null
+  return saved.choice === 'keep' || saved.choice === 'erase' ? saved.choice : null
+}
+
+/** The account a saved choice is for, if there is one. */
+export function deletionIntentOwner(): string | null {
+  return read()?.userId ?? null
 }
 
 export function clearDeletionIntent(): void {

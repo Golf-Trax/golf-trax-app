@@ -137,6 +137,7 @@ describe('signing in', () => {
     http.mockResolvedValueOnce(reply(tokens('2', 'email|new')))
     await client.verifyCode('pat@test.com', '1')
     expect(replaced).toHaveBeenCalledOnce()
+    expect(replaced).toHaveBeenCalledWith('email|1')
     expect(client.getSession()?.userId).toBe('email|new')
   })
 })

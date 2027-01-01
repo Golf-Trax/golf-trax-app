@@ -18,10 +18,11 @@
  * resolves to null (rather than throwing) when a token can't be obtained
  * offline — the caller treats that as "sync paused".
  */
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { Auth0Provider, useAuth0 } from '@auth0/auth0-react'
 import type { SyncConfig } from './authConfig'
 import type { AuthValue } from './authContext'
+import { readToken } from './webSession'
 
 /**
  * Set when the session was ended for a deleted account. Auth0 may still hold a
@@ -55,6 +56,7 @@ function setAskAgain(on: boolean): void {
  */
 function AuthReporter({ onValue }: { onValue: (value: AuthValue) => void }) {
   const a0 = useAuth0()
+  const [needsSignIn, setNeedsSignIn] = useState(false)
   useEffect(() => {
     if (a0.isAuthenticated) setAskAgain(false)
   }, [a0.isAuthenticated])
@@ -68,24 +70,20 @@ function AuthReporter({ onValue }: { onValue: (value: AuthValue) => void }) {
       login: () =>
         void (askAgain()
           ? a0.loginWithRedirect({ authorizationParams: { prompt: 'login' } })
-          : a0.loginWithRedirect()),
+          : needsSignIn
+            ? a0.loginWithRedirect({ authorizationParams: { login_hint: a0.user?.email } })
+            : a0.loginWithRedirect()),
       logout: () =>
         void a0.logout({ logoutParams: { returnTo: window.location.origin } }),
       endSession: async () => {
         setAskAgain(true)
         await a0.logout({ openUrl: false })
       },
-      needsSignIn: false,
-      getToken: async () => {
-        try {
-          return await a0.getAccessTokenSilently()
-        } catch {
-          // No network / expired refresh → "sync paused", never a thrown error.
-          return null
-        }
-      },
+      needsSignIn: a0.isAuthenticated && needsSignIn,
+      // No network / expired refresh → "sync paused", never a thrown error.
+      getToken: () => readToken(() => a0.getAccessTokenSilently(), setNeedsSignIn),
     })
-  }, [a0, onValue])
+  }, [a0, needsSignIn, onValue])
   return null
 }
 

@@ -1,5 +1,6 @@
 import { enterHoleScore } from '@/db/scoreRepo'
 import type { ScoreConflict } from '@/domain/scoreOps'
+import { CLOUD_DEVICE } from '@/domain/sync'
 
 const FIELD = { score: 'score', putts: 'putts', fairway: 'fairway', done: 'finish' }
 
@@ -9,7 +10,9 @@ function spoken(field: ScoreConflict['field'], value: number | null): string {
   return String(value)
 }
 
-const who = (device: string) => (device.startsWith('w-') ? 'Watch' : 'Phone')
+/** The cloud only relays: what it says was entered on a device other than these. */
+const who = (device: string) =>
+  device === CLOUD_DEVICE ? 'Other device' : device.startsWith('w-') ? 'Watch' : 'Phone'
 
 /** "Watch said 5, phone said 4" — the watch first, whichever the card shows. */
 function whoSaidWhat(c: ScoreConflict): string {
@@ -19,7 +22,7 @@ function whoSaidWhat(c: ScoreConflict): string {
 }
 
 /**
- * Phone and watch recorded different things for the same hole while apart. Both
+ * Two devices recorded different things for the same hole while apart. Both
  * are kept; the card shows the later one until the player picks.
  */
 export function ConflictNotice({ roundId, conflicts }: { roundId: string; conflicts: ScoreConflict[] }) {

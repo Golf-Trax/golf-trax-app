@@ -8,6 +8,8 @@ import { SpinnerIcon } from '@/components/icons'
 import type { DeletionResult } from '@/sync/accountDeletion'
 import type { LocalRoundsChoice } from '@/sync/deletionIntent'
 
+type Failure = Extract<DeletionResult, { ok: false }>
+
 interface DeleteAccountDialogProps {
   email: string | null
   roundCount: number | undefined
@@ -24,7 +26,7 @@ export function DeleteAccountDialog({
   const dialogRef = useDialogFocus<HTMLDivElement>()
   const [choice, setChoice] = useState<LocalRoundsChoice>('keep')
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [failure, setFailure] = useState<Failure | null>(null)
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -34,13 +36,19 @@ export function DeleteAccountDialog({
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose, busy])
 
-  async function submit() {
+  async function run(attempt: () => Promise<DeletionResult>) {
     setBusy(true)
-    setError(null)
-    const result = await onDelete(choice)
+    setFailure(null)
+    const result = await attempt()
     setBusy(false)
     if (result.ok) onClose()
-    else setError(result.message)
+    else setFailure(result)
+  }
+
+  function choose(next: LocalRoundsChoice) {
+    setChoice(next)
+    // It explains, and would finish with, the choice made before.
+    setFailure(null)
   }
 
   return (
@@ -75,22 +83,31 @@ export function DeleteAccountDialog({
           </legend>
           <Choice
             checked={choice === 'keep'}
-            onSelect={() => setChoice('keep')}
+            onSelect={() => choose('keep')}
             label="Keep them"
             detail="They stay here, but no longer have a copy online."
           />
           <Choice
             checked={choice === 'erase'}
-            onSelect={() => setChoice('erase')}
+            onSelect={() => choose('erase')}
             label="Erase them too"
             detail="This includes any round in progress."
           />
         </fieldset>
 
-        {error && (
+        {failure && (
           <p className="mt-4 text-sm text-red-700" role="alert">
-            {error}
+            {failure.message}
           </p>
+        )}
+        {failure?.finishHere && (
+          <button
+            type="button"
+            onClick={() => void run(failure.finishHere!)}
+            className="mt-3 min-h-[48px] w-full rounded-xl border border-slate-300 bg-white font-semibold text-slate-700 active:bg-slate-50"
+          >
+            Finish on this device
+          </button>
         )}
 
         <div className="mt-5 flex gap-2">
@@ -104,12 +121,12 @@ export function DeleteAccountDialog({
           </button>
           <button
             type="button"
-            onClick={() => void submit()}
+            onClick={() => void run(() => onDelete(choice))}
             disabled={busy}
             className="flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-xl bg-red-600 font-semibold text-white active:bg-red-700 disabled:opacity-60"
           >
             {busy && <SpinnerIcon className="h-4 w-4" aria-hidden />}
-            {busy ? 'Deleting…' : error ? 'Try again' : 'Delete account'}
+            {busy ? 'Deleting…' : failure ? 'Try again' : 'Delete account'}
           </button>
         </div>
       </div>

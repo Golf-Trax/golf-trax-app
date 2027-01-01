@@ -19,6 +19,8 @@
  *    concurrent edit at the same-or-older base (§11.2) and is never resurrected.
  */
 import type { Round } from '@/db/types'
+import { computeTotals, deriveGir } from './round'
+import { MAX_T, applyOps, holeValue, mergeOps, parseOp, type ScoreOp } from './scoreOps'
 
 /** Tombstones are retained 90 days, then GC'd; older cursors force a full resync (§11.3). */
 export const TOMBSTONE_TTL_DAYS = 90
@@ -135,6 +137,105 @@ export function applyPull(local: Round | null, remote: SyncRound, accountId: str
   // (identical content, or a pending dirty edit awaiting its next push).
   if (isTombstone(remote) && !isTombstone(local)) return { round: applied(), changed: true }
   return { round: local, changed: false }
+}
+
+/**
+ * The op author standing for "another device, by way of the cloud". Shaped like
+ * any phone's id so that every watch app, including ones already installed,
+ * accepts the op.
+ */
+export const CLOUD_DEVICE = 'p-c10d0000'
+
+/**
+ * Whether a pulled round must be merged with the local one ({@link mergePull})
+ * rather than replace it: it is newer, both are live, and the local one has
+ * edits the server never took. The caller also requires a score log; without one
+ * there is no telling an edit from an old value, and {@link applyPull} decides.
+ */
+export function needsMerge(local: Round | null, remote: SyncRound): local is Round {
+  return (
+    local !== null &&
+    local.dirty === 1 &&
+    !isTombstone(local) &&
+    !isTombstone(remote) &&
+    versionOf(remote) > versionOf(local)
+  )
+}
+
+const MERGED_FIELDS = ['score', 'putts', 'fairway'] as const
+
+/**
+ * 16 hex digits, as every op id is, the same on every run. The value is in it
+ * too, because a recreated account starts counting versions from 1 again.
+ */
+function cloudOpId(version: number, hole: number, field: number, value: number): string {
+  const hex = (n: number, width: number) => n.toString(16).padStart(width, '0').slice(-width)
+  return `c1d${hex(version, 8)}${hex(hole, 2)}${hex(field, 1)}${hex(value, 2)}`
+}
+
+/**
+ * Merge a newer cloud round into a local one with unsent scores, hole by hole,
+ * so that neither side's are lost (docs/MOBILE.md §4). `ops` is the local log and
+ * must already explain the local card. Where the two cards differ:
+ *
+ *  - the cloud is blank: the local score stays;
+ *  - the log already holds the cloud's value: the cloud is echoing something this
+ *    device has since replaced (or is already showing as a conflict), so the
+ *    local score stays;
+ *  - otherwise another device entered it: it joins the log as an op that replaces
+ *    nothing, the usual merge picks the winner, and the player sees both.
+ *
+ * The result has the cloud's version, so that it can be pushed, and stays dirty.
+ * Everything but the scores is the cloud's, as in {@link applyPull}.
+ *
+ * Client only: `api/src/sync-core.js` has no counterpart, as the server neither
+ * applies pulls nor sees ops. It ports only `decidePush` and the cursor rules.
+ */
+export function mergePull(
+  local: Round,
+  ops: ScoreOp[],
+  remote: SyncRound,
+  accountId: string,
+): { round: Round; added: ScoreOp[] } {
+  const numbers = local.holes.map((h) => h.holeNumber)
+  const edited = Date.parse(remote.updatedAt)
+  const t = Number.isFinite(edited) ? Math.min(MAX_T, Math.max(0, Math.floor(edited))) : 0
+  const added: ScoreOp[] = []
+  const holes = local.holes.map((mine) => {
+    const theirs = remote.holes.find((h) => h.holeNumber === mine.holeNumber)
+    if (!theirs) return mine
+    const next = { ...mine }
+    MERGED_FIELDS.forEach((field, i) => {
+      const value = holeValue(theirs, field)
+      const shown = holeValue(mine, field)
+      if (value === null || value === shown) return
+      const hole = mine.holeNumber
+      if (ops.some((o) => o.hole === hole && o.field === field && o.value === value)) return
+      const id = cloudOpId(versionOf(remote), hole, i, value)
+      const op = parseOp(
+        { id, round: local.id, hole, field, value, t, device: CLOUD_DEVICE, over: [] },
+        local.id,
+        numbers,
+      )
+      if (op) added.push(op)
+      // A value no op can carry (an old import): better on the card than lost.
+      else if (shown === null && field !== 'fairway') next[field] = value
+    })
+    next.gir = deriveGir(next.par, next.score, next.putts)
+    return next
+  })
+  const totals = computeTotals(holes)
+  const round: Round = {
+    ...(remote as Round),
+    holes,
+    totalScore: totals.totalScore,
+    totalPar: totals.totalPar,
+    notes: remote.notes || local.notes,
+    updatedAt: local.updatedAt > remote.updatedAt ? local.updatedAt : remote.updatedAt,
+    owner: accountId,
+    dirty: 1,
+  }
+  return { round: applyOps(round, mergeOps(ops, added), added), added }
 }
 
 // --- Client: apply a push ack --------------------------------------------

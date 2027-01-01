@@ -104,7 +104,7 @@ export function createPasswordlessClient(
    * Signing back in with the same email reached a different account, which means
    * the old one was deleted from another device. Settles what it left here.
    */
-  onAccountReplaced: () => Promise<unknown>,
+  onAccountReplaced: (previousUserId: string) => Promise<unknown>,
 ) {
   let session = load()
   let refreshing: Promise<string | null> | null = null
@@ -259,7 +259,7 @@ export function createPasswordlessClient(
             `This device is signed in as ${previous.email ?? 'someone else'}. Sign out first to use a different account.`,
           )
         }
-        await onAccountReplaced()
+        await onAccountReplaced(previous.userId)
       }
       setSession(next)
     },

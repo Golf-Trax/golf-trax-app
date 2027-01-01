@@ -17,6 +17,7 @@ import {
   type ScoreEntry,
   type ScoreOp,
 } from '@/domain/scoreOps'
+import { applyPull, mergePull, needsMerge, type SyncRound } from '@/domain/sync'
 import {
   GONE_WINDOW_MS,
   LINK_VERSION,
@@ -193,6 +194,7 @@ export async function mergeRounds(rounds: LinkRound[], now = Date.now()): Promis
     for (const { seed, ops } of rounds) {
       if (!(await db.rounds.get(seed.id))) {
         if (await db.linkState.get(`gone:${seed.id}`)) continue
+        if (await db.linkState.get(`cleared:${seed.id}`)) continue
         await db.rounds.add(roundFromSeed(seed, new Date(now).toISOString()))
         out.changed.push(seed.id)
       }
@@ -241,4 +243,41 @@ export async function retryKeptMessages(now = Date.now()): Promise<void> {
 export async function forgetScores(roundId: string, now = Date.now()): Promise<void> {
   await db.scoreOps.where('round').equals(roundId).delete()
   await db.linkState.put({ id: `gone:${roundId}`, value: roundId, at: now })
+}
+
+/**
+ * Clear a round's log because its owner signed out. Until the round is pulled
+ * back a watch can't hand it to whoever uses the phone next, but unlike a delete
+ * the watch isn't told: it may hold scores this phone never got, and keeps them.
+ */
+export async function setScoresAside(roundId: string, now = Date.now()): Promise<void> {
+  await db.scoreOps.where('round').equals(roundId).delete()
+  await db.linkState.put({ id: `cleared:${roundId}`, value: roundId, at: now })
+}
+
+/**
+ * Store one round pulled from the cloud. Needs `rounds`, `scoreOps` and
+ * `linkState` in the surrounding transaction. Returns true if unsent local scores
+ * were merged into it, so that it has to be pushed again; the caller then calls
+ * {@link notifyScoresChanged} once the transaction has committed.
+ */
+export async function storePulledRound(
+  remote: SyncRound,
+  accountId: string,
+  now = Date.now(),
+): Promise<boolean> {
+  await db.linkState.delete(`cleared:${remote.id}`)
+  const local = (await db.rounds.get(remote.id)) ?? null
+  if (needsMerge(local, remote) && (await opsOf(remote.id)).length > 0) {
+    const held = await loadExplained(remote.id, await opContext(now))
+    if (held) {
+      const { round, added } = mergePull(held.round, held.ops, remote, accountId)
+      await db.scoreOps.bulkPut(added)
+      await db.rounds.put(round)
+      return true
+    }
+  }
+  const { round, changed } = applyPull(local, remote, accountId)
+  if (changed) await db.rounds.put(round)
+  return false
 }

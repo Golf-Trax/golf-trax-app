@@ -4,7 +4,7 @@
  * nothing but the sign-in dialog.
  */
 import { useEffect, useState, useSyncExternalStore } from 'react'
-import { releaseAccountRounds } from '@/sync/accountDeletion'
+import { settleReplacedAccount } from '@/sync/accountDeletion'
 import type { SyncConfig } from './authConfig'
 import type { AuthValue } from './authContext'
 import { createPasswordlessClient } from './passwordlessClient'
@@ -17,7 +17,7 @@ export default function PasswordlessRoot({
   config: SyncConfig
   onValue: (value: AuthValue) => void
 }) {
-  const [client] = useState(() => createPasswordlessClient(config, releaseAccountRounds))
+  const [client] = useState(() => createPasswordlessClient(config, settleReplacedAccount))
   const session = useSyncExternalStore(client.subscribe, client.getSession)
   const [dialogOpen, setDialogOpen] = useState(false)
 

@@ -11,7 +11,6 @@
 import { db } from '@/db/db'
 import type { Round } from '@/db/types'
 import {
-  applyPull,
   pushableRounds,
   reconcilePushAck,
   toSyncPayload,
@@ -21,9 +20,14 @@ import {
   type SyncRound,
 } from '@/domain/sync'
 import { authHeaders, saysAccountDeleted } from '@/api/accountApi'
-import { forgetScores, notifyScoresChanged } from '@/db/scoreRepo'
+import {
+  forgetScores,
+  notifyScoresChanged,
+  setScoresAside,
+  storePulledRound,
+} from '@/db/scoreRepo'
 import { apiFetch, untilAborted } from '@/native/http'
-import { clearDeletionIntent } from './deletionIntent'
+import { clearDeletionIntent, readDeletionIntent } from './deletionIntent'
 import { getSyncState } from './syncState'
 import { useSyncStore, type SyncStatus } from './syncStore'
 
@@ -76,7 +80,9 @@ export async function prepareMerge(): Promise<void> {
 /** Push all completed dirty rounds, paging at the 100-record cap (§11.8). */
 async function pushChanges(token: string, userId: string, signal: AbortSignal): Promise<void> {
   const dirty = await db.rounds.where('dirty').equals(1).toArray()
-  const pushable = pushableRounds(dirty)
+  // Another account's unsaved rounds can be here (see `otherAccounts.ts`). They
+  // are not this one's to upload.
+  const pushable = pushableRounds(dirty).filter((r) => !isAccountOwned(r) || r.owner === userId)
   for (let i = 0; i < pushable.length; i += SYNC_PAGE_LIMIT) {
     const page = pushable.slice(i, i + SYNC_PAGE_LIMIT)
     // Snapshot the compare-and-clear keys at send time (§11.4).
@@ -110,8 +116,16 @@ async function pushChanges(token: string, userId: string, signal: AbortSignal): 
   }
 }
 
-/** Pull remote changes since the cursor and apply LWW, paging until drained. */
-async function pullChanges(token: string, userId: string, signal: AbortSignal): Promise<void> {
+/**
+ * Pull remote changes since the cursor and apply LWW, paging until drained.
+ * Returns whether any round now holds merged scores the server should be sent.
+ */
+async function pullChanges(
+  token: string,
+  userId: string,
+  signal: AbortSignal,
+  seen = new Set<string>(),
+): Promise<boolean> {
   const start = await getSyncState()
   // Keyset pagination over the server's total `(serverTs, id)` order. `sinceTs`
   // seeds from the persisted cursor (server-owned `serverTs`, epoch ms); the
@@ -123,6 +137,7 @@ async function pullChanges(token: string, userId: string, signal: AbortSignal): 
   // sinceId and re-scans that timestamp (idempotent apply, §11.4).
   let sinceTs = start.userId === userId ? start.lastPulledTs : 0
   let sinceId = ''
+  const merged: string[] = []
   for (;;) {
     const res = await syncFetch(
       `pull?since=${sinceTs}&sinceId=${encodeURIComponent(sinceId)}&limit=${SYNC_PAGE_LIMIT}`,
@@ -134,33 +149,37 @@ async function pullChanges(token: string, userId: string, signal: AbortSignal): 
 
     if (data.resync) {
       // Cursor older than the tombstone TTL (§11.3): drop this account's synced
-      // rounds and restart from 0. Local-only rounds are preserved.
+      // rounds and restart from 0. Local-only rounds are preserved, and so are
+      // edits the server hasn't taken: the pull from 0 merges them.
       await db.transaction('rw', db.rounds, db.syncState, async () => {
         throwIfCancelled(signal)
-        await db.rounds.filter((r) => r.owner === userId).delete()
+        await db.rounds.filter((r) => r.owner === userId && r.dirty !== 1).delete()
         await db.syncState.put({ id: 'sync', userId, lastPulledTs: 0 })
       })
-      return pullChanges(token, userId, signal) // restart the run from the reset cursor
+      return pullChanges(token, userId, signal, seen) // restart the run from the reset cursor
     }
 
     const remote = data.rounds ?? []
+    remote.forEach((r) => seen.add(r.id))
     const maxTs = data.maxTs ?? sinceTs
     // Apply changes AND advance the cursor in one transaction so a crash can
     // never leave the cursor ahead of the applied data (§11.4). The cursor only
     // moves forward (monotonic) even if a concurrent write already advanced it.
-    await db.transaction('rw', db.rounds, db.syncState, async () => {
+    const stored: string[] = []
+    await db.transaction('rw', roundTables(), async () => {
       throwIfCancelled(signal)
       for (const r of remote) {
-        const local = (await db.rounds.get(r.id)) ?? null
-        const { round, changed } = applyPull(local, r, userId)
-        if (changed) await db.rounds.put(round as Round)
+        if (await storePulledRound(r, userId)) stored.push(r.id)
       }
       const current = await db.syncState.get('sync')
       const next = Math.max(current?.lastPulledTs ?? 0, maxTs)
       await db.syncState.put({ id: 'sync', userId, lastPulledTs: next })
     })
 
-    if (!data.hasMore) return
+    stored.forEach(notifyScoresChanged)
+    merged.push(...stored)
+
+    if (!data.hasMore) return merged.length > 0
     sinceTs = maxTs
     sinceId = data.maxId ?? ''
   }
@@ -188,24 +207,32 @@ export async function reapTombstones(nowMs = Date.now()): Promise<void> {
  * linger into another's session — and is safe because those rounds live on the
  * server and re-pull on next sign-in.
  *
- * Their score logs go too, or a watch still holding one of these rounds would
- * hand it back to whoever uses the phone next (docs/MOBILE.md §5).
+ * Their score logs go too, and each is marked `cleared`, or a watch still holding
+ * one would hand it back to whoever uses the phone next (docs/MOBILE.md §5).
+ *
+ * Edits the server never got are lost here, so the UI goes through `signOut.ts`,
+ * which tries to send them and asks first.
  */
 export async function clearAccountRounds(): Promise<void> {
   cancelSync()
-  const cleared = await db.transaction(
-    'rw',
-    [db.rounds, db.syncState, db.scoreOps, db.linkState],
-    async () => {
-      const ids = await db.rounds.filter(isAccountOwned).primaryKeys()
-      await removeRounds(ids)
-      await db.syncState.put({ id: 'sync', userId: null, lastPulledTs: 0 })
-      return ids
-    },
-  )
+  const cleared = await db.transaction('rw', roundTables(), async () => {
+    const ids = await db.rounds.filter(isAccountOwned).primaryKeys()
+    await db.rounds.bulkDelete(ids)
+    for (const id of ids) await setScoresAside(id)
+    await db.syncState.put({ id: 'sync', userId: null, lastPulledTs: 0 })
+    return ids
+  })
   // One may have started while the transaction ran.
   cancelSync()
   cleared.forEach(notifyScoresChanged)
+}
+
+/** As it would be had it never synced: this device's own, known to no server. */
+export function asLocal(round: Round): Round {
+  const next: Round = { ...round, owner: 'local', dirty: 1 }
+  delete next.version
+  delete next.serverUpdatedAt
+  return next
 }
 
 /** Whether a round belongs to an account (§11.5), as opposed to this device. */
@@ -213,7 +240,10 @@ export function isAccountOwned(r: Round): boolean {
   return typeof r.owner === 'string' && r.owner !== 'local'
 }
 
-/** Delete rounds and their score logs. Call inside a transaction over both. */
+/** Every table a change to stored rounds may touch. */
+export const roundTables = () => [db.rounds, db.syncState, db.scoreOps, db.linkState]
+
+/** Delete rounds and their score logs, for good. Call inside a transaction over both. */
 export async function removeRounds(ids: string[]): Promise<void> {
   await db.rounds.bulkDelete(ids)
   for (const id of ids) await forgetScores(id)
@@ -238,6 +268,22 @@ export async function settleSync(graceMs: number): Promise<void> {
   const timer = setTimeout(() => current.abort.abort(), graceMs)
   await current.promise
   clearTimeout(timer)
+}
+
+/** Mark rounds the account turned out not to have for upload, as if never synced. */
+async function reclaimMissing(
+  userId: string,
+  seen: Set<string>,
+  signal: AbortSignal,
+): Promise<number> {
+  return db.transaction('rw', db.rounds, async () => {
+    throwIfCancelled(signal)
+    const missing = await db.rounds
+      .filter((r) => r.owner === userId && r.dirty !== 1 && !r.deletedAt && !seen.has(r.id))
+      .toArray()
+    await db.rounds.bulkPut(missing.map(asLocal))
+    return missing.length
+  })
 }
 
 async function runSync(
@@ -267,8 +313,19 @@ async function runSync(
   }
   store.setStatus('syncing')
   try {
+    // Signed in again after asking to delete this account and never hearing back.
+    // If it was deleted, this is a new, empty one under the same id, and rounds
+    // marked as saved to it are not. So look at everything it has, once.
+    const doubted = readDeletionIntent(userId) === 'keep'
+    if (doubted) await db.syncState.put({ id: 'sync', userId, lastPulledTs: 0 })
+    const seen = new Set<string>()
+
     await pushChanges(token, userId, signal)
-    await pullChanges(token, userId, signal)
+    // A merged round waits for no later sync: until it is pushed, this device
+    // holds the only copy of some of its scores.
+    let more = await pullChanges(token, userId, signal, seen)
+    if (doubted && (await reclaimMissing(userId, seen, signal)) > 0) more = true
+    if (more) await pushChanges(token, userId, signal)
     await reapTombstones()
     if (signal.aborted) return 'paused'
     clearDeletionIntent()

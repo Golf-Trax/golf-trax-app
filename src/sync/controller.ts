@@ -21,7 +21,7 @@ interface SyncContext {
 let context: SyncContext | null = null
 
 /**
- * Accounts being deleted, or already deleted, from this device. Keyed by user
+ * Accounts being deleted from this device. Keyed by user
  * rather than a flag on the context because {@link SyncManager} remounts as the
  * user moves between screens and would set the context up afresh.
  */
@@ -75,6 +75,16 @@ export function allowSync(userId: string): void {
   stopped.delete(userId)
   useSyncStore.getState().setStatus('paused')
   triggerSync()
+}
+
+/**
+ * The account has left this device. Its id may return (the server can give a
+ * recreated account the old one), and must then be free to sync.
+ */
+export function forgetAccount(userId: string): void {
+  stopped.delete(userId)
+  if (context?.userId === userId) clearSyncContext()
+  useSyncStore.getState().setStatus('signed-out')
 }
 
 export function isSyncStopped(userId: string): boolean {
