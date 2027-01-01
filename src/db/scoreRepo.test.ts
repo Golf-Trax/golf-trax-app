@@ -46,6 +46,19 @@ describe('score repository', () => {
     expect(useActiveRound.getState().round?.holes[0]).toMatchObject({ score: 5, putts: 2 })
   })
 
+  it('follows the watch to the next open hole, but not away from one being entered', async () => {
+    await useActiveRound.getState().load('r1')
+    const first = enterScore([], 'r1', 1, { score: 4 }, watchCtx())
+    await receiveWatchMessage(fromWatch(first), NOW)
+    await expect.poll(() => useActiveRound.getState().currentIndex).toBe(1)
+    useActiveRound.getState().patchHole(1, { putts: 2 })
+    await expect.poll(async () => (await getRound('r1'))?.holes[1].putts).toBe(2)
+    const second = enterScore(first, 'r1', 2, { score: 3 }, watchCtx())
+    await receiveWatchMessage(fromWatch([...first, ...second]), NOW)
+    await expect.poll(() => useActiveRound.getState().round?.holes[1].score).toBe(3)
+    expect(useActiveRound.getState().currentIndex).toBe(1)
+  })
+
   it('leaves the round untouched when a message repeats', async () => {
     const m = fromWatch(enterScore([], 'r1', 2, { score: 3 }, watchCtx()))
     await receiveWatchMessage(m, NOW)

@@ -1,5 +1,5 @@
 import { lazy, Suspense, type ReactElement } from 'react'
-import { createBrowserRouter } from 'react-router-dom'
+import { createBrowserRouter, createMemoryRouter } from 'react-router-dom'
 import { AppLayout } from '@/components/AppLayout'
 import { HomePage } from '@/features/home/HomePage'
 import { RoundEntryPage } from '@/features/round-entry/RoundEntryPage'
@@ -95,7 +95,11 @@ function lazyRoute(id: string, element: ReactElement): ReactElement {
  * safety net, but a named rule is what reliably collapses the id and keeps the
  * GA reports readable.
  */
-export const router = createBrowserRouter([
+// The try-it page (src/demo) runs the app in a frame that owns no URLs.
+const createRouter =
+  import.meta.env.MODE === 'demo' ? createMemoryRouter : createBrowserRouter
+
+export const router = createRouter([
   {
     path: '/',
     element: <AppLayout />,

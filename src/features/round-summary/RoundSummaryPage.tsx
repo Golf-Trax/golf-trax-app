@@ -2,6 +2,9 @@ import { lazy, Suspense, useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { getRound, finalizeRound, updateHoleInRound } from '@/db/roundsRepo'
+import { opsOf } from '@/db/scoreRepo'
+import { conflictsIn } from '@/domain/scoreOps'
+import { ConflictNotice } from '@/features/round-entry/ConflictNotice'
 import { triggerSync } from '@/sync/controller'
 import { trackEvent } from '@/analytics/gtag'
 import { computeTotals, ROUND_LENGTH_LABEL } from '@/domain/round'
@@ -26,6 +29,11 @@ export function RoundSummaryPage() {
   const navigate = useNavigate()
   const { roundId } = useParams<{ roundId: string }>()
   const round = useLiveQuery(() => (roundId ? getRound(roundId) : undefined), [roundId])
+  const conflicts = useLiveQuery(
+    async () => (roundId ? conflictsIn(await opsOf(roundId)) : []),
+    [roundId],
+    [],
+  )
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [editIndex, setEditIndex] = useState<number | null>(null)
@@ -167,6 +175,8 @@ export function RoundSummaryPage() {
             : `${totals.holesEntered} of ${totals.holesTotal} holes entered`}
         </p>
       </div>
+
+      <ConflictNotice roundId={round.id} conflicts={conflicts} />
 
       {!totals.isComplete && !isComplete && (
         <p className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">

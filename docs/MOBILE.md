@@ -108,6 +108,7 @@ a phone that lost it. Unknown `v` → ignore the whole message and keep it.
 - The watch publishes every round it holds. It drops a round only when (a) the
   phone lists it in `gone`, or (b) it is complete and the phone's latest message
   held every op the watch holds. It never drops on age or for space.
+  The watch may keep a finished round longer, to show its card until the next one.
 - Receiving a round the phone has never heard of creates it from the seed.
   Receiving a deleted one does nothing.
 

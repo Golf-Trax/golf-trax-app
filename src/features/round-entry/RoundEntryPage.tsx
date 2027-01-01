@@ -1,20 +1,44 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useActiveRound } from '@/store/activeRound'
 import { Numpad } from './Numpad'
 import { HoleExtras } from './HoleExtras'
+import { OneTapGrid } from './OneTapGrid'
+import { ConflictNotice } from './ConflictNotice'
+import { readEntryMode, writeEntryMode, type EntryMode } from './entryMode'
 import { ChevronLeftIcon, ChevronRightIcon, SpinnerIcon } from '@/components/icons'
 import { ROUND_LENGTH_LABEL, computeTotals } from '@/domain/round'
+import { cellLabel, type TapCell } from '@/domain/oneTap'
+import type { HoleEntry } from '@/db/types'
+
+/** The last one-tap entry, so a mis-tap costs one tap to take back. */
+interface LastTap {
+  index: number
+  holeNumber: number
+  label: string
+  before: Pick<HoleEntry, 'score' | 'putts' | 'fairwayHit'>
+}
 
 /**
  * Round Entry (Milestone 3) — the core on-course flow. Full-screen, hole by
- * hole: numpad score entry, optional fairway/putts, auto GIR, and prev/next
- * navigation. Every change auto-saves the draft.
+ * hole: one-tap grid or numpad with optional fairway/putts, auto GIR, and
+ * prev/next navigation. Every change auto-saves the draft.
  */
 export function RoundEntryPage() {
   const navigate = useNavigate()
   const { roundId } = useParams<{ roundId: string }>()
-  const { round, status, currentIndex, load, setCurrentIndex, patchHole } = useActiveRound()
+  const {
+    round,
+    status,
+    currentIndex,
+    conflicts,
+    saveFailed,
+    load,
+    setCurrentIndex,
+    patchHole,
+  } = useActiveRound()
+  const [mode, setMode] = useState<EntryMode>(readEntryMode)
+  const [last, setLast] = useState<LastTap | null>(null)
 
   useEffect(() => {
     if (roundId) void load(roundId)
@@ -53,6 +77,31 @@ export function RoundEntryPage() {
   const scoredLabel =
     totals.holesEntered > 0 ? `${vsParLabel} · thru ${totals.holesEntered}` : 'No scores yet'
 
+  function switchMode() {
+    const next = mode === 'one-tap' ? 'keypad' : 'one-tap'
+    writeEntryMode(next)
+    setMode(next)
+    setLast(null)
+  }
+
+  function record({ score, putts, fairwayHit }: TapCell) {
+    setLast({
+      index: currentIndex,
+      holeNumber: hole.holeNumber,
+      label: cellLabel(score, putts, fairwayHit),
+      before: { score: hole.score, putts: hole.putts, fairwayHit: hole.fairwayHit },
+    })
+    patchHole(currentIndex, { score, putts, fairwayHit })
+    setCurrentIndex(currentIndex + 1)
+  }
+
+  function undo() {
+    if (!last) return
+    patchHole(last.index, last.before)
+    setCurrentIndex(last.index)
+    setLast(null)
+  }
+
   return (
     <main className="mx-auto flex min-h-screen max-w-md flex-col px-4">
       {/* Header */}
@@ -86,6 +135,11 @@ export function RoundEntryPage() {
           </span>
           <span className="tabular-nums">{scoredLabel}</span>
         </div>
+        {saveFailed && (
+          <p role="alert" className="mt-2 rounded-lg bg-red-600 px-3 py-2 text-sm font-semibold text-white">
+            Your last score was not saved. Enter it again.
+          </p>
+        )}
       </header>
 
       {/* Hole context */}
@@ -99,27 +153,54 @@ export function RoundEntryPage() {
         <Stat label="S.I." value={hole.handicap} />
       </div>
 
-      {/* Score entry */}
-      <div className="mt-4">
-        <Numpad
-          key={currentIndex}
-          value={hole.score}
-          par={hole.par}
-          onChange={(score) => patchHole(currentIndex, { score })}
-        />
+      <ConflictNotice roundId={round.id} conflicts={conflicts} />
+
+      <div className="mt-2 flex items-center justify-between">
+        <p className="text-sm text-slate-500">
+          {mode === 'one-tap' ? 'One tap records the hole' : 'Enter the score'}
+        </p>
+        <button
+          type="button"
+          onClick={switchMode}
+          className="-mr-2 h-11 px-2 text-sm font-semibold text-fairway-700"
+        >
+          {mode === 'one-tap' ? 'Keypad' : 'One-tap'}
+        </button>
       </div>
 
-      {/* Fairway / putts / GIR */}
-      <div className="mt-5">
-        <HoleExtras hole={hole} onChange={(patch) => patchHole(currentIndex, patch)} />
-      </div>
+      {mode === 'one-tap' ? (
+        <OneTapGrid key={currentIndex} hole={hole} onRecord={record} />
+      ) : (
+        <>
+          <Numpad
+            key={currentIndex}
+            value={hole.score}
+            par={hole.par}
+            onChange={(score) => patchHole(currentIndex, { score })}
+          />
+          <div className="mt-5">
+            <HoleExtras hole={hole} onChange={(patch) => patchHole(currentIndex, patch)} />
+          </div>
+        </>
+      )}
 
       {/* Navigation */}
       <div className="mt-auto" />
-      <nav
-        aria-label="Hole navigation"
-        className="pb-safe sticky bottom-0 -mx-4 mt-6 flex gap-3 bg-slate-50/95 px-4 pb-3 pt-2 backdrop-blur"
-      >
+      <div className="pb-safe sticky bottom-0 -mx-4 mt-4 bg-slate-50/95 px-4 pt-2 backdrop-blur">
+      {last && (
+        <div
+          role="status"
+          className="mb-2 flex items-center justify-between rounded-xl bg-slate-900 pl-4 text-sm text-white"
+        >
+          <span>
+            Hole {last.holeNumber}: {last.label}
+          </span>
+          <button type="button" onClick={undo} className="h-11 px-4 font-semibold text-fairway-300">
+            Undo
+          </button>
+        </div>
+      )}
+      <nav aria-label="Hole navigation" className="flex gap-3 pb-3">
         <button
           type="button"
           onClick={() => setCurrentIndex(currentIndex - 1)}
@@ -148,6 +229,7 @@ export function RoundEntryPage() {
           </button>
         )}
       </nav>
+      </div>
     </main>
   )
 }

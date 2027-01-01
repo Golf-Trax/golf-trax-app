@@ -38,8 +38,19 @@ export const useActiveRound = create<ActiveRoundState>((set, get) => {
     if (pending > 0 || get().round?.id !== id) return
     const [round, ops] = await Promise.all([getRound(id), opsOf(id)])
     if (pending > 0 || get().round?.id !== id) return
-    if (!round) set({ round: null, status: 'not-found', conflicts: [] })
-    else set({ round, conflicts: conflictsIn(ops) })
+    if (!round) {
+      set({ round: null, status: 'not-found', conflicts: [] })
+      return
+    }
+    // The watch has scored the hole on screen: follow it to the next open one,
+    // unless the player had already started entering this hole here.
+    const { round: shown, currentIndex } = get()
+    const before = shown?.holes[currentIndex]
+    const untouched =
+      before && before.score === undefined && before.putts === undefined && before.fairwayHit === undefined
+    const next = round.holes.findIndex((h) => h.score === undefined)
+    const follow = untouched && round.holes[currentIndex]?.score !== undefined && next !== -1
+    set({ round, conflicts: conflictsIn(ops), currentIndex: follow ? next : currentIndex })
   }
   onScoresChanged((id) => void refresh(id))
 
