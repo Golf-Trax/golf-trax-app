@@ -23,6 +23,7 @@ const screenshot = (name) =>
   writeFileSync(path.join(shots, `${name}.png`), adbRaw('exec-out', 'screencap', '-p'))
 
 let emulator = null
+let unresponsive = false
 
 async function powerOn() {
   // Locks left by the last SIGKILL.
@@ -93,6 +94,31 @@ async function enterHoles(page, from, to) {
   }
 }
 
+/**
+ * On a slow machine Android's own apps can stop responding after a cold boot, and the box
+ * that says so takes the Back press. Answer "Wait" for theirs; one about ours is a failure.
+ */
+async function pressBack() {
+  await until('other apps to stop asking for attention', () => {
+    const stuck = /mCurrentFocus=.*Application Not Responding: ([\w.]+)/.exec(adb('shell', 'dumpsys', 'window'))?.[1]
+    if (!stuck) return true
+    if (stuck === APP) unresponsive = true
+    if (unresponsive) return true
+    console.log(`${stuck} stopped responding; waiting for it`)
+    adb('shell', 'uiautomator', 'dump', '/sdcard/window.xml')
+    const wait = /resource-id="android:id\/aerr_wait"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(
+      adb('shell', 'cat', '/sdcard/window.xml'),
+    )
+    if (wait) {
+      const [left, top, right, bottom] = wait.slice(1).map(Number)
+      adb('shell', 'input', 'tap', String((left + right) >> 1), String((top + bottom) >> 1))
+    }
+    return false
+  }, 90_000)
+  assert.ok(!unresponsive, 'GolfTrax stopped responding')
+  adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+}
+
 /** Another app's screen opens over ours, and Back closes it. */
 async function leavesAppAndReturns(what, shot) {
   const ours = () =>
@@ -100,7 +126,7 @@ async function leavesAppAndReturns(what, shot) {
   await until(what, () => ours() === false)
   await sleep(2000) // Let it finish sliding in.
   screenshot(shot)
-  adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+  await pressBack()
   await until(`${what} to close`, ours)
 }
 
@@ -133,7 +159,7 @@ try {
 
   // Android's back button leaves the round without harming it.
   await page.sees('Keypad')
-  adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+  await pressBack()
   await page.sees('Resume')
   await page.tap('Power Cut Links')
 
