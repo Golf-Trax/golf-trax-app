@@ -119,7 +119,8 @@ struct FinishButton: View {
             titleVisibility: .visible
         ) {
             Button("Finish anyway", role: .destructive) { model.finish() }
-            Button("Keep playing", role: .cancel) {}
+            // Not a cancel role: the watch shows that as a cross, without the words.
+            Button("Keep playing") {}
         }
     }
 }

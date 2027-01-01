@@ -18,6 +18,15 @@ final class WatchUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Saved. Hole 7: \(words)"].waitForExistence(timeout: 5), words, line: line)
     }
 
+    /// Into the log, where `android/e2e/log-pictures.mjs` finds it.
+    private func printPicture(_ app: XCUIApplication, _ name: String) {
+        var rest = Substring(app.screenshot().pngRepresentation.base64EncodedString())
+        while !rest.isEmpty {
+            print("PNG \(name) \(rest.prefix(4000))")
+            rest = rest.dropFirst(4000)
+        }
+    }
+
     func testOneTapRecordsAndUndoRestores() {
         let app = launch("hole")
         XCTAssertTrue(app.buttons["5, 2 putts"].waitForExistence(timeout: 20))
@@ -76,9 +85,7 @@ final class WatchUITests: XCTestCase {
             XCTAssertTrue(app.staticTexts["12 holes have no score"].waitForExistence(timeout: 5))
         }
         askToFinish()
-        let picture = XCTAttachment(screenshot: app.screenshot())
-        picture.lifetime = .keepAlways
-        add(picture)
+        printPicture(app, "watch-finish-early")
         app.buttons["Keep playing"].firstMatch.tap()
         XCTAssertTrue(finish.waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["Pine Ridge"].exists)
