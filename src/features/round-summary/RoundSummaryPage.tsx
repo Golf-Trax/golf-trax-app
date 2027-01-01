@@ -1,8 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { getRound, finalizeRound, updateHoleInRound } from '@/db/roundsRepo'
-import { opsOf } from '@/db/scoreRepo'
+import { getRound, getRoundOps, finalizeRound, updateHoleInRound } from '@/db/roundsRepo'
 import { conflictsIn } from '@/domain/scoreOps'
 import { ConflictNotice } from '@/features/round-entry/ConflictNotice'
 import { triggerSync } from '@/sync/controller'
@@ -28,9 +27,13 @@ const ShareSheet = lazy(() =>
 export function RoundSummaryPage() {
   const navigate = useNavigate()
   const { roundId } = useParams<{ roundId: string }>()
-  const round = useLiveQuery(() => (roundId ? getRound(roundId) : undefined), [roundId])
+  // Null once it is known to be missing; undefined while it is being read.
+  const round = useLiveQuery(
+    async () => (roundId ? ((await getRound(roundId)) ?? null) : null),
+    [roundId],
+  )
   const conflicts = useLiveQuery(
-    async () => (roundId ? conflictsIn(await opsOf(roundId)) : []),
+    async () => (roundId ? conflictsIn(await getRoundOps(roundId)) : []),
     [roundId],
     [],
   )

@@ -164,7 +164,11 @@ let moving: Promise<void> | null = null
 
 /** Await before opening a transaction that reads any of these rows. */
 export function accountReady(): Promise<void> {
-  moving ??= moveSignIn().catch((err) => {
+  // On a fresh task: it writes, which a live query that happens to ask first may not.
+  moving ??= (oldKeys().length === 0
+    ? Promise.resolve()
+    : new Promise<void>((done, fail) => setTimeout(() => void moveSignIn().then(done, fail)))
+  ).catch((err) => {
     moving = null
     throw err
   })
@@ -177,6 +181,18 @@ export function accountReady(): Promise<void> {
 export async function signedInAccount(): Promise<Account | null> {
   const account = parse<Account>(await get(ACCOUNT))
   return typeof account?.userId === 'string' ? account : null
+}
+
+/**
+ * Whose rounds to show: whoever is signed in, or else was last, unless they signed
+ * out. Null is nobody; undefined, no record either way. Also needs `syncState`.
+ */
+export async function usualViewer(): Promise<string | null | undefined> {
+  const account = await signedInAccount()
+  if (account) return account.userId
+  if ((await get(ASK_AGAIN)) !== null) return null
+  const last = parse<Account>(await get(LAST))
+  return last?.userId ?? (await db.syncState.get('sync'))?.userId ?? undefined
 }
 
 /** Whether the device says `userId` is signed in. Same conditions. */
@@ -222,6 +238,22 @@ export async function lastAccount(): Promise<Account | null> {
 
 export async function saveLastAccount(account: Account): Promise<void> {
   await put(LAST, JSON.stringify(account))
+}
+
+/**
+ * The email of an account with rounds waiting here, so that they can be given to
+ * its successor should that person delete it elsewhere and sign up again.
+ */
+const WAITING = 'waiting:'
+
+export async function saveWaitingEmail(userId: string, email: string): Promise<void> {
+  await put(WAITING + userId, email)
+}
+
+export const waitingEmail = (userId: string) => get(WAITING + userId)
+
+export async function forgetWaitingEmail(userId: string): Promise<void> {
+  await db.linkState.delete(WAITING + userId)
 }
 
 // --- The store apps' session ---------------------------------------------

@@ -145,6 +145,9 @@ a phone that lost it. Unknown `v` → ignore the whole message and keep it.
   publishes again, once for each such gap.
 - Receiving a round the phone has never heard of creates it from the seed.
   Receiving a deleted one does nothing.
+- A round waiting on the phone for an account other than the one in use (PHASE2.md
+  §11.5) is neither listed nor in `gone`. Scores for it that arrive from a watch are
+  stored for its owner.
 - Signing out clears the account's rounds but does **not** list them in `gone`: the
   watch may hold scores the phone never got. The phone marks each `cleared:<id>`, so
   the watch can't re-create it for whoever uses the phone next. Once its owner is

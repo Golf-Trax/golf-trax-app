@@ -28,6 +28,7 @@ import {
   setScoresAside,
   storePulledRound,
 } from '@/db/scoreRepo'
+import { isAccountOwned, viewerId } from '@/db/visibleRounds'
 import { apiFetch, untilAborted } from '@/native/http'
 import { tokenFor } from './accountToken'
 import { clearDeletionIntent, readDeletionIntent } from './deletionIntent'
@@ -226,10 +227,12 @@ export async function reapTombstones(nowMs = Date.now()): Promise<void> {
 }
 
 /**
- * Logout data rule (PHASE2.md §11.5). Clear every account-owned round (owner is
- * a userId) and reset the cursor; keep `owner === 'local'` rounds. This is what
- * makes sign-out safe on a shared device: one account's rounds never linger into
- * another's session. Those the server has re-pull on next sign-in.
+ * Logout data rule (PHASE2.md §11.5). Clear the rounds of the account signing out
+ * and reset the cursor; keep `owner === 'local'` rounds. Those the server has
+ * re-pull on next sign-in. Rounds waiting here for some other account stay, unseen:
+ * the person signing out can't be asked about them.
+ *
+ * Does nothing if somebody other than `userId` is signed in by now, in another tab.
  *
  * The sign-in goes in the same transaction, so an app killed at any moment comes
  * back either signed in with its rounds or signed out without them.
@@ -240,11 +243,15 @@ export async function reapTombstones(nowMs = Date.now()): Promise<void> {
  * Rounds and edits the server never got are lost here, so the UI goes through
  * `signOut.ts`, which tries to send them and asks first.
  */
-export async function clearAccountRounds(): Promise<void> {
+export async function clearAccountRounds(userId?: string): Promise<void> {
   cancelSync()
   await accountReady()
   const cleared = await db.transaction('rw', roundTables(), async () => {
-    const owned = await db.rounds.filter(isAccountOwned).toArray()
+    const leaving = await viewerId()
+    if (userId && leaving && leaving !== userId) return []
+    const owned = await db.rounds
+      .filter((r) => isAccountOwned(r) && r.owner === (userId ?? leaving))
+      .toArray()
     const ids = owned.map((r) => r.id)
     await db.rounds.bulkDelete(ids)
     for (const r of owned) await setScoresAside(r.id, r.owner as string)
@@ -264,14 +271,6 @@ export function asLocal(round: Round): Round {
   delete next.refused
   delete next.serverUpdatedAt
   return next
-}
-
-/**
- * Whether a round belongs to an account (§11.5), as opposed to this device. That
- * is not whether the server has it: see `hasUnsaved`.
- */
-export function isAccountOwned(r: Round): boolean {
-  return typeof r.owner === 'string' && r.owner !== 'local'
 }
 
 /** Every table a change to stored rounds may touch. */

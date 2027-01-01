@@ -12,15 +12,14 @@ import { useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { useAuth } from '@/auth/authContext'
 import { useSyncStore, type SyncStatus } from '@/sync/syncStore'
-import { isAccountOwned } from '@/sync/syncClient'
 import { checkSignOut, completeSignOut } from '@/sync/signOut'
 import { countRevocations, retryRevocations } from '@/sync/shareRevocation'
 import { deleteAccount } from '@/sync/accountDeletion'
-import { db } from '@/db/db'
-import { countRounds } from '@/db/roundsRepo'
+import { countHiddenRounds, countRounds } from '@/db/roundsRepo'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { SpinnerIcon } from '@/components/icons'
 import { DeleteAccountDialog } from './DeleteAccountDialog'
+import { hiddenRoundsNotice } from './hiddenRoundsNotice'
 import { signOutWarning, type SignOutWarning } from './signOutWarning'
 
 const STATUS_TEXT: Record<SyncStatus, string> = {
@@ -66,14 +65,7 @@ export function AccountSection() {
   const setNotice = useSyncStore((s) => s.setNotice)
   const roundCount = useLiveQuery(() => countRounds(), [])
   const linksLeft = useLiveQuery(() => countRevocations(), []) ?? 0
-  const othersRounds =
-    useLiveQuery(
-      () =>
-        userId
-          ? db.rounds.filter((r) => isAccountOwned(r) && r.owner !== userId && !r.deletedAt).count()
-          : 0,
-      [userId],
-    ) ?? 0
+  const othersRounds = hiddenRoundsNotice(useLiveQuery(() => countHiddenRounds(), []) ?? 0)
   const [deleting, setDeleting] = useState(false)
   const [signingOut, setSigningOut] = useState(false)
   const [warning, setWarning] = useState<SignOutWarning | null>(null)
@@ -156,6 +148,8 @@ export function AccountSection() {
         </div>
       )}
 
+      {othersRounds && <p className="my-3 text-sm text-slate-700">{othersRounds}</p>}
+
       {isLoading ? (
         <p className="mt-1 flex items-center gap-2 text-sm text-slate-500">
           <SpinnerIcon className="h-4 w-4" aria-hidden />
@@ -171,13 +165,6 @@ export function AccountSection() {
           <div className="mt-3">
             <StatusLine />
           </div>
-          {othersRounds > 0 && (
-            <p className="mt-2 text-sm text-slate-700">
-              {othersRounds} {othersRounds === 1 ? 'round' : 'rounds'} with unsaved changes from
-              another account {othersRounds === 1 ? 'is' : 'are'} also on this device. To save{' '}
-              {othersRounds === 1 ? 'it' : 'them'}, sign in to that account here.
-            </p>
-          )}
           {needsSignIn && (
             <button
               type="button"

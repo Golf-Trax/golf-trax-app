@@ -6,6 +6,7 @@
  */
 import { accountReady, newRoundOwner } from './accountRepo'
 import { db } from './db'
+import { isShown, isShownTo, viewerId, viewerReady, VIEWER_TABLES } from './visibleRounds'
 import type { HoleEntry, Round } from './types'
 import {
   applyOps,
@@ -65,12 +66,14 @@ async function opContext(now: number): Promise<OpContext> {
   return { device: row.value, now, newId: () => randomHex(8) }
 }
 
+/** For any stored round, whoever's it is. Screens use `getRoundOps`. */
 export function opsOf(roundId: string): Promise<ScoreOp[]> {
   return db.scoreOps.where('round').equals(roundId).toArray()
 }
 
-function transact<T>(fn: () => Promise<T>): Promise<T> {
-  return db.transaction('rw', db.rounds, db.scoreOps, db.linkState, fn)
+async function transact<T>(fn: () => Promise<T>): Promise<T> {
+  await viewerReady()
+  return db.transaction('rw', [...VIEWER_TABLES, db.scoreOps], fn)
 }
 
 /** Load a round with its log, first explaining any scores the log lacks (§4). */
@@ -106,7 +109,7 @@ export async function enterHoleScore(
   const result = await transact(async () => {
     const ctx = await opContext(now)
     const held = await loadExplained(roundId, ctx)
-    if (!held || held.round.deletedAt) throw new Error('Round not found')
+    if (!held || held.round.deletedAt || !(await isShown(held.round))) throw new Error('Round not found')
     const numbers = held.round.holes.map((h) => h.holeNumber)
     const fresh = enterScore(held.ops, roundId, holeNumber, entry, ctx)
     if (fresh.some((o) => !parseOp(o, roundId, numbers))) throw new Error('Score out of range')
@@ -121,7 +124,7 @@ export async function finishScoredRound(roundId: string, now = Date.now()): Prom
   const result = await transact(async () => {
     const ctx = await opContext(now)
     const held = await loadExplained(roundId, ctx)
-    if (!held) throw new Error('Round not found')
+    if (!held || !(await isShown(held.round))) throw new Error('Round not found')
     return commit(held, finishRound(held.ops, roundId, ctx), now)
   })
   notifyScoresChanged(roundId)
@@ -141,7 +144,9 @@ export function entryFromPatch(patch: Partial<HoleEntry>): ScoreEntry {
 
 /**
  * Everything the watch should know, as the latest-value message (§5). Finished
- * rounds in `alsoList` are included however old they are.
+ * rounds in `alsoList` are included however old they are. A round waiting here for
+ * another account is neither listed nor called gone: its owner's watch may hold
+ * scores for it.
  */
 export async function buildPhoneMessage(
   activeId: string | null,
@@ -152,7 +157,9 @@ export async function buildPhoneMessage(
     const ctx = await opContext(now)
     const stored = await db.rounds.toArray()
     const kept = new Set(stored.filter((r) => !r.deletedAt).map((r) => r.id))
+    const viewer = await viewerId()
     const live = stored
+      .filter((r) => isShownTo(viewer, r))
       .filter((r) => isLive(r, now) || (r.status === 'complete' && !r.deletedAt && alsoList.has(r.id)))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
     const rounds: LinkRound[] = []
@@ -191,7 +198,10 @@ export interface ReceiveResult {
   finished: string[]
 }
 
-/** Merge logs into the store, creating rounds this phone doesn't know. */
+/**
+ * Merge logs into the store, creating rounds this phone doesn't know. Scores for a
+ * round waiting here for another account are kept for them.
+ */
 export async function mergeRounds(rounds: LinkRound[], now = Date.now()): Promise<ReceiveResult> {
   const out: ReceiveResult = { changed: [], finished: [] }
   await accountReady()

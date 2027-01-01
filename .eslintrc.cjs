@@ -18,6 +18,22 @@ module.exports = {
   },
   overrides: [
     {
+      // Whose rounds may be shown is decided in the repositories (src/db/visibleRounds.ts).
+      files: ['src/features/**', 'src/components/**', 'src/hooks/**', 'src/store/**'],
+      excludedFiles: ['**/*.test.*'],
+      rules: {
+        'no-restricted-imports': [
+          'error',
+          {
+            paths: [
+              { name: '@/db/db', message: 'Use a repository in src/db: it hides other accounts’ rounds.' },
+              { name: '@/db/scoreRepo', importNames: ['opsOf'], message: 'Use getRoundOps.' },
+            ],
+          },
+        ],
+      },
+    },
+    {
       // Playwright config + E2E specs run in Node and use test globals, not the
       // browser/React rules that apply to the app source under src/.
       files: ['playwright.config.ts', 'e2e/**/*.ts'],

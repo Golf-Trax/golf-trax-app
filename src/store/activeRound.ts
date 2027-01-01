@@ -3,9 +3,11 @@
  * from memory and is written to IndexedDB through `scoreRepo`, which merges with
  * whatever the watch has added meanwhile; the stored result then flows back in.
  */
+import { liveQuery } from 'dexie'
 import { create } from 'zustand'
-import { getRound } from '@/db/roundsRepo'
-import { enterHoleScore, entryFromPatch, onScoresChanged, opsOf } from '@/db/scoreRepo'
+import { getRound, getRoundOps } from '@/db/roundsRepo'
+import { viewerId, viewerReady } from '@/db/visibleRounds'
+import { enterHoleScore, entryFromPatch, onScoresChanged } from '@/db/scoreRepo'
 import { deriveGir, computeTotals } from '@/domain/round'
 import { conflictsIn, type ScoreConflict } from '@/domain/scoreOps'
 import type { HoleEntry, Round } from '@/db/types'
@@ -36,7 +38,7 @@ export const useActiveRound = create<ActiveRoundState>((set, get) => {
   /** Take the stored round as truth, unless newer taps are still being written. */
   async function refresh(id: string): Promise<void> {
     if (pending > 0 || get().round?.id !== id) return
-    const [round, ops] = await Promise.all([getRound(id), opsOf(id)])
+    const [round, ops] = await Promise.all([getRound(id), getRoundOps(id)])
     if (pending > 0 || get().round?.id !== id) return
     if (!round) {
       set({ round: null, status: 'not-found', conflicts: [] })
@@ -54,6 +56,24 @@ export const useActiveRound = create<ActiveRoundState>((set, get) => {
   }
   onScoresChanged((id) => void refresh(id))
 
+  let following = false
+  /** Put the round away as soon as somebody else signs in, in this tab or another. */
+  function followAccount(): void {
+    if (following) return
+    following = true
+    const viewer = liveQuery(async () => {
+      await viewerReady()
+      return viewerId()
+    })
+    viewer.subscribe({
+      next: () => {
+        const id = get().round?.id
+        if (id) void refresh(id)
+      },
+      error: (err) => console.error('Could not follow the account', err),
+    })
+  }
+
   return {
     round: null,
     status: 'idle',
@@ -62,10 +82,11 @@ export const useActiveRound = create<ActiveRoundState>((set, get) => {
     unsaved: [],
 
     load: async (id) => {
+      followAccount()
       const current = get().round
       if (current?.id === id && get().status === 'ready') return refresh(id)
       set({ status: 'loading', round: null, currentIndex: 0, conflicts: [], unsaved: [] })
-      const [round, ops] = await Promise.all([getRound(id), opsOf(id)])
+      const [round, ops] = await Promise.all([getRound(id), getRoundOps(id)])
       if (!round) {
         set({ status: 'not-found', round: null })
         return

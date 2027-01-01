@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { db } from '@/db/db'
+import { countCourses } from '@/db/coursesRepo'
 import { countRounds } from '@/db/roundsRepo'
 import { exportBackup, importBackup } from '@/db/backup'
 import {
@@ -37,7 +37,7 @@ type Status =
  */
 export function SettingsPage() {
   const roundCount = useLiveQuery(() => countRounds(), [])
-  const courseCount = useLiveQuery(() => db.courses.count(), [])
+  const courseCount = useLiveQuery(() => countCourses(), [])
 
   const [status, setStatus] = useState<Status>({ kind: 'idle' })
   const [pending, setPending] = useState<PendingImport | null>(null)

@@ -12,6 +12,7 @@ import { accountReady, forgetSignIn } from '@/db/accountRepo'
 import { db } from '@/db/db'
 import { notifyScoresChanged } from '@/db/scoreRepo'
 import type { Round } from '@/db/types'
+import { isAccountOwned } from '@/db/visibleRounds'
 import { hasUnsaved } from '@/domain/sync'
 import { tokenFor } from './accountToken'
 import { allowSync, forgetAccount, stopSync } from './controller'
@@ -25,7 +26,6 @@ import { countRevocations, queueRevocations, retryRevocations } from './shareRev
 import {
   asLocal,
   cancelSync,
-  isAccountOwned,
   removeRounds,
   roundTables,
   settleSync,
@@ -164,7 +164,7 @@ async function run(account: AccountHandle, choice: LocalRoundsChoice): Promise<D
 
 const WHAT_HAPPENED: Record<LocalRoundsChoice, string> = {
   keep: 'The rounds on this device are still here.',
-  erase: 'The rounds on this device have been erased.',
+  erase: 'Your rounds on this device have been erased.',
 }
 
 /**
@@ -216,8 +216,9 @@ function isOffline(): boolean {
 }
 
 /**
- * Keep or erase what is on this device, and forget the sign-in and the choice with
- * it, all or nothing. Links come down with an account known to be deleted.
+ * Keep or erase what is on this device, other than rounds waiting here for some
+ * other account (`otherAccounts.ts`) and links to them, and forget the sign-in and
+ * the choice with it, all or nothing. Links come down with an account known to be deleted.
  * Otherwise they stay with the rounds they show, unless those are erased: then
  * nothing else would be left to take them down with.
  */
@@ -227,17 +228,15 @@ async function applyChoice(
   knownDeleted: boolean,
 ): Promise<void> {
   const removed = await db.transaction('rw', [...roundTables(), db.shares, db.profile], async () => {
-    if (knownDeleted || choice === 'erase') await queueRevocations()
+    const isOthers = (r: Round) => isAccountOwned(r) && r.owner !== userId
+    const others = new Set(await db.rounds.filter(isOthers).primaryKeys())
+    const rounds = await db.rounds.filter((r) => !isOthers(r)).toArray()
+    if (knownDeleted || choice === 'erase') await queueRevocations(others)
     await resetSyncState()
     await forgetSignIn(userId)
     await clearDeletionIntent(userId)
-    if (choice === 'keep') {
-      // Not rounds waiting here for some other account (`otherAccounts.ts`).
-      return makeLocal(
-        await db.rounds.filter((r) => !isAccountOwned(r) || r.owner === userId).toArray(),
-      )
-    }
-    const ids = await db.rounds.toCollection().primaryKeys()
+    if (choice === 'keep') return makeLocal(rounds)
+    const ids = rounds.map((r) => r.id)
     await removeRounds(ids)
     await db.profile.clear()
     return ids

@@ -4,13 +4,20 @@
  * §11.5). But when a saved sign-in dies, "Sign in again" leads straight to a new
  * one, which may be for somebody else, or for the same person's new account.
  */
-import { lastAccount, saveLastAccount } from '@/db/accountRepo'
+import {
+  forgetWaitingEmail,
+  lastAccount,
+  saveLastAccount,
+  saveWaitingEmail,
+  waitingEmail,
+} from '@/db/accountRepo'
 import { db } from '@/db/db'
 import { notifyScoresChanged, setScoresAside } from '@/db/scoreRepo'
+import { isAccountOwned } from '@/db/visibleRounds'
 import { hasUnsaved } from '@/domain/sync'
 import { releaseAccountRounds, settleEarlierDeletion } from './accountDeletion'
 import { deletionIntentOwner } from './deletionIntent'
-import { isAccountOwned, roundTables } from './syncClient'
+import { roundTables } from './syncClient'
 
 /** Run before the first sync as `userId`. */
 export async function settleOtherAccounts(userId: string, email: string | null): Promise<void> {
@@ -21,28 +28,37 @@ export async function settleOtherAccounts(userId: string, email: string | null):
   if (asked && asked !== userId) others.add(asked)
 
   for (const other of others) {
-    if (await settleEarlierDeletion(other)) continue
-    if (email && last?.userId === other && last.email?.toLowerCase() === email.toLowerCase()) {
+    const theirEmail = last?.userId === other ? last.email : await waitingEmail(other)
+    if (await settleEarlierDeletion(other)) {
+      await forgetWaitingEmail(other)
+      continue
+    }
+    if (email && theirEmail?.toLowerCase() === email.toLowerCase()) {
       // One email, two accounts: the first was deleted and this is its successor.
       await releaseAccountRounds(other)
+      await forgetWaitingEmail(other)
     } else {
-      await clearSavedRounds(other)
+      await clearSavedRounds(other, theirEmail)
     }
   }
+  await forgetWaitingEmail(userId)
   await saveLastAccount({ userId, email })
 }
 
 /**
  * Somebody else signed in. Rounds the cloud has are cleared, as on sign-out.
  * Nobody agreed to lose the others, rounds in progress included, so they wait
- * here, still their owner's and never uploaded to this account, until that person
- * signs in or somebody signs out and confirms.
+ * here, still their owner's, never uploaded to this account and never shown to
+ * anybody else (`@/db/visibleRounds`), until that person signs in.
  */
-async function clearSavedRounds(owner: string): Promise<void> {
+async function clearSavedRounds(owner: string, email: string | null): Promise<void> {
   const cleared = await db.transaction('rw', roundTables(), async () => {
     const ids = await db.rounds.filter((r) => r.owner === owner && !hasUnsaved(r)).primaryKeys()
     await db.rounds.bulkDelete(ids)
     for (const id of ids) await setScoresAside(id, owner)
+    const waiting = await db.rounds.filter((r) => r.owner === owner).count()
+    if (waiting > 0 && email) await saveWaitingEmail(owner, email)
+    else await forgetWaitingEmail(owner)
     return ids
   })
   cleared.forEach(notifyScoresChanged)

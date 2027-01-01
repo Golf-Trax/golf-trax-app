@@ -3,6 +3,8 @@
  * first try to save what the cloud lacks, and say so if that can't be done.
  */
 import { db } from '@/db/db'
+import { accountReady, signedInAccount } from '@/db/accountRepo'
+import { isAccountOwned } from '@/db/visibleRounds'
 import {
   finishDeletionHere,
   handleAccountDeleted,
@@ -11,7 +13,7 @@ import {
 import { allowSync, forgetAccount, isSyncStopped, stopSync } from './controller'
 import { readDeletionIntent } from './deletionIntent'
 import { hasUnsaved, pushableRounds, versionOf } from '@/domain/sync'
-import { clearAccountRounds, isAccountOwned, sync, type GetToken } from './syncClient'
+import { clearAccountRounds, sync, type GetToken } from './syncClient'
 import type { SyncStatus } from './syncStore'
 
 const SYNC_BUDGET_MS = 10_000
@@ -27,8 +29,12 @@ export interface SignOutCheck {
   erases: boolean
 }
 
-async function atRisk(): Promise<Omit<SignOutCheck, 'erases'>> {
-  const rounds = await db.rounds.filter((r) => isAccountOwned(r) && hasUnsaved(r)).toArray()
+async function atRisk(userId: string): Promise<Omit<SignOutCheck, 'erases'>> {
+  await accountReady()
+  const current = await signedInAccount()
+  // Somebody else has signed in from another tab: this sign-out clears nothing.
+  if (current && current.userId !== userId) return { unsaved: 0, refused: 0, inProgress: 0 }
+  const rounds = await db.rounds.filter((r) => r.owner === userId && hasUnsaved(r)).toArray()
   // The deletion of a round the server never had loses nothing.
   const real = rounds.filter((r) => !r.deletedAt || versionOf(r) > 0)
   const inProgress = real.filter((r) => r.status === 'draft').length
@@ -38,14 +44,15 @@ async function atRisk(): Promise<Omit<SignOutCheck, 'erases'>> {
 }
 
 /** Whether a sync would upload anything, including rounds no account has adopted yet. */
-async function canSave(): Promise<boolean> {
-  return pushableRounds(await db.rounds.where('dirty').equals(1).toArray()).length > 0
+async function canSave(userId: string): Promise<boolean> {
+  const dirty = await db.rounds.where('dirty').equals(1).toArray()
+  return pushableRounds(dirty).some((r) => !isAccountOwned(r) || r.owner === userId)
 }
 
 /** A sync already running when asked may have started before the latest score. */
 async function saveAll(getToken: GetToken, userId: string): Promise<SyncStatus> {
   const status = await sync(getToken, userId)
-  return status === 'synced' && (await canSave()) ? sync(getToken, userId) : status
+  return status === 'synced' && (await canSave(userId)) ? sync(getToken, userId) : status
 }
 
 /**
@@ -56,7 +63,7 @@ export async function checkSignOut(account: AccountHandle): Promise<SignOutCheck
   const { userId, getToken } = account
   const unsettled = () => readDeletionIntent(userId)
   const offline = typeof navigator !== 'undefined' && navigator.onLine === false
-  if (!offline && !isSyncStopped(userId) && ((await unsettled()) || (await canSave()))) {
+  if (!offline && !isSyncStopped(userId) && ((await unsettled()) || (await canSave(userId)))) {
     let timer: ReturnType<typeof setTimeout> | undefined
     const status = await Promise.race([
       saveAll(getToken, userId),
@@ -70,7 +77,7 @@ export async function checkSignOut(account: AccountHandle): Promise<SignOutCheck
   }
   const choice = await unsettled()
   if (choice) return { unsaved: 0, refused: 0, inProgress: 0, erases: choice === 'erase' }
-  return { ...(await atRisk()), erases: false }
+  return { ...(await atRisk(userId)), erases: false }
 }
 
 /**
@@ -91,7 +98,7 @@ export async function completeSignOut(
   // Or one could start before `logout` is done, and pull the rounds back.
   stopSync(userId)
   try {
-    await clearAccountRounds()
+    await clearAccountRounds(userId)
   } catch (err) {
     allowSync(userId)
     throw err

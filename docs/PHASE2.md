@@ -417,7 +417,37 @@ sign-in, account-adopted local rounds have their `owner` rewritten to the
 from its first upload. Otherwise one that never uploaded stays `'local'` through
 sign-out and is uploaded as the next person's. A round that arrives from a watch or
 a backup is made when it arrives. A draft begun with nobody signed in stays
-`'local'` until it is finished and pushed.
+`'local'` until it is finished and pushed. Sign-out therefore keeps it, and has no
+need to warn about it.
+
+**The device shows only the rounds of the person using it, and `'local'` ones.**
+Somebody can sign in without the last person signing out: from a second tab, or
+after a saved sign-in expires. Rounds the cloud has are then cleared. The others,
+unsaved or in progress, wait here. Until their owner signs in they are never shown,
+opened, changed, deleted, shared, counted, exported or overwritten by an import, and
+the watch is told nothing of them. Settings says only how many there are. A course
+played only in such a round is not listed as played, and a hand-entered one is not
+listed at all. The next person's sign-out or account deletion, erasing included,
+leaves the waiting rounds and any links to them alone.
+
+The rule is in `src/db/visibleRounds.ts`, and the repositories in `src/db` apply it.
+ESLint keeps screens from reading the database around them. Whose rounds are shown:
+
+| State of the device | Shown, besides `'local'` rounds |
+| --- | --- |
+| Signed in, online or not | That account's |
+| Sign-in expired, or not read yet | The same: the `account` row is still there |
+| No `account` row, but nobody signed out | The last account's |
+| No record of any account (a store app's rounds restored after its database was lost) | Those of the owner of the latest round, or nobody could see any |
+| After signing out or deleting the account | None. Settings still counts any that wait |
+
+Read unfiltered on purpose: sync, settling accounts, sign-out and deletion
+(`src/sync`), the vault, merging a watch's scores into a stored round, and the
+watch message's check that a round is still stored.
+
+If the owner deletes their account elsewhere and signs up again, they have a new id.
+The email kept in the `waiting:` row matches them to their rounds, which become
+`'local'`. Rounds of an account that nobody signs in to again wait for good.
 
 Who is signed in is the `account` row in IndexedDB (`src/db/accountRepo.ts`), read in
 the transaction that stores the round, so it is right on an offline cold start.
@@ -431,6 +461,11 @@ The row is shared by every tab, and a tab can go on showing somebody who is no l
 signed in. So a sync, or an account deletion, uses a token only if it is that
 account's (`src/sync/accountToken.ts`), and each of a sync's writes checks the row in
 its own transaction. A page's Auth0 cache serves only the person that page shows.
+
+Such a tab stops showing the earlier person's rounds as soon as the row changes, and
+reloads itself to show who is signed in (`src/auth/followAccount.ts`). A round started
+in it before then belongs to **whoever the row names**, the person now signed in, not
+the one whose name is still on the page. Signing out in it clears nothing.
 
 Old code can still sign somebody in through localStorage after the move (a tab left
 open, a rollback). That is accepted only if its token is newer than the last sign-in

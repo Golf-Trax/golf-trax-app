@@ -4,7 +4,8 @@
  * `cachedAt`; `lastPlayedDate` is updated separately when a round is played.
  */
 import { db } from './db'
-import type { CachedCourse } from './types'
+import type { CachedCourse, Round } from './types'
+import { hiddenRounds, shown } from './visibleRounds'
 import type { ApiCourse } from '@/api/types'
 import { getCourseById } from '@/api/golfCourseApi'
 import { hasTeeData } from '@/domain/course'
@@ -90,9 +91,33 @@ export async function getCachedCourse(id: string): Promise<CachedCourse | undefi
   return db.courses.get(id)
 }
 
-/** All cached courses (drives the "near you" proximity ranking). */
+/**
+ * All cached courses (drives the "near you" proximity ranking), without what would
+ * reveal a round waiting here for another account: when it was played, and a
+ * hand-entered course nobody else has used.
+ */
 export async function getAllCachedCourses(): Promise<CachedCourse[]> {
-  return db.courses.toArray()
+  const courses = await db.courses.toArray()
+  const hidden = await hiddenRounds()
+  if (hidden.length === 0) return courses
+  const visible = await shown(await db.rounds.filter((r) => !r.deletedAt).toArray())
+  const playedThere = (id: string) => (r: Round) => r.courseId === id
+  const latest = (rounds: Round[]) =>
+    rounds.map((r) => new Date(r.date).toISOString()).sort().at(-1)
+  return courses.flatMap((c) => {
+    const theirs = hidden.filter(playedThere(c.id))
+    if (theirs.length === 0) return [c]
+    const ours = visible.filter(playedThere(c.id))
+    if (isManualCourseId(c.id) && ours.length === 0) return []
+    // Later than any of theirs, it was somebody else's round that set it.
+    if (c.lastPlayedDate && c.lastPlayedDate > (latest(theirs) ?? '')) return [c]
+    return [{ ...c, lastPlayedDate: latest(ours.filter((r) => r.status === 'complete')) }]
+  })
+}
+
+/** For the Settings summary. */
+export async function countCourses(): Promise<number> {
+  return (await getAllCachedCourses()).length
 }
 
 /**
@@ -120,7 +145,7 @@ export async function markCoursePlayed(id: string, when = new Date()): Promise<v
  * played (no lastPlayedDate) are excluded.
  */
 export async function getRecentlyPlayed(limit = 10): Promise<CachedCourse[]> {
-  const all = await db.courses.toArray()
+  const all = await getAllCachedCourses()
   return all
     .filter((c): c is CachedCourse & { lastPlayedDate: string } => Boolean(c.lastPlayedDate))
     .sort((a, b) => b.lastPlayedDate.localeCompare(a.lastPlayedDate))

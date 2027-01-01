@@ -3,6 +3,7 @@
  * and when (docs/MOBILE.md §5). The test harness calls `buildMessage` and
  * `receiveMessage` directly, so it exercises exactly what the store apps run.
  */
+import { liveQuery } from 'dexie'
 import { markCoursePlayed } from '@/db/coursesRepo'
 import { getRound } from '@/db/roundsRepo'
 import {
@@ -11,6 +12,7 @@ import {
   receiveWatchMessage,
   retryKeptMessages,
 } from '@/db/scoreRepo'
+import { viewerId, viewerReady } from '@/db/visibleRounds'
 import type { WatchBridgePlugin } from '@/native/watchBridge'
 import { parseMessage } from '@/domain/watchLink'
 import { useActiveRound } from '@/store/activeRound'
@@ -158,7 +160,21 @@ export async function startLink(bridge: LinkBridge, wait = sleep): Promise<Link>
     console.error('Messages from a newer watch app are still waiting', err)
   }
 
+  // Somebody else signing in changes which rounds the watch should list.
+  let viewer: string | null | undefined
+  const account = liveQuery(async () => {
+    await viewerReady()
+    return viewerId()
+  }).subscribe({
+    next: (now) => {
+      if (viewer !== undefined && viewer !== now) publisher.request()
+      viewer = now
+    },
+    error: (err) => console.error('Could not follow the account', err),
+  })
+
   const stops = [
+    () => account.unsubscribe(),
     onScoresChanged(publisher.request),
     // Cloud pulls, imports and sign-out change rounds without a score entry.
     onRoundStored((_id, table) => {

@@ -18,12 +18,13 @@
  * resolves to null (rather than throwing) when a token can't be obtained
  * offline — the caller treats that as "sync paused".
  */
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Auth0Provider, useAuth0 } from '@auth0/auth0-react'
 import { mustAskForEmail } from '@/db/accountRepo'
 import { createAuth0Cache, isReturnFromAuth0 } from './auth0Cache'
 import type { SyncConfig } from './authConfig'
 import type { AuthValue } from './authContext'
+import { followAccount } from './followAccount'
 import { readToken } from './webSession'
 
 /**
@@ -35,6 +36,17 @@ import { readToken } from './webSession'
 function AuthReporter({ onValue }: { onValue: (value: AuthValue) => void }) {
   const a0 = useAuth0()
   const [needsSignIn, setNeedsSignIn] = useState(false)
+
+  const page = { isLoading: a0.isLoading, userId: a0.user?.sub ?? null }
+  const shownNow = useRef(page)
+  shownNow.current = page
+  const follower = useRef<ReturnType<typeof followAccount> | null>(null)
+  useEffect(() => {
+    follower.current = followAccount(() => shownNow.current)
+    return () => follower.current?.stop()
+  }, [])
+  useEffect(() => follower.current?.check(), [page.isLoading, page.userId])
+
   useEffect(() => {
     onValue({
       isConfigured: true,

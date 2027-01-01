@@ -69,6 +69,12 @@ export function PrivacyPage({ publisher = PUBLISHER }: { publisher?: Publisher }
           Signing out removes the account’s rounds from that device, including any in progress.
           GolfTrax tries to sync finished rounds first, and warns you if any round would be lost.
         </P>
+        <P>
+          If someone else signs in on your device before you sign out, any of your rounds that
+          haven’t synced stay on it, with your email address, so they aren’t lost. GolfTrax doesn’t
+          show them to the other person, only how many there are. They appear again when you sign
+          in.
+        </P>
       </Section>
 
       <Section title="Course search">

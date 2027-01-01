@@ -1,9 +1,12 @@
 /**
  * Repository for rounds (drafts + completed). Wraps Dexie access and keeps
- * derived totals in sync on write.
+ * derived totals in sync on write. Another account's rounds are treated as absent
+ * throughout (`visibleRounds.ts`).
  */
 import { db } from './db'
 import { accountReady, newRoundOwner } from './accountRepo'
+import type { ScoreOp } from '@/domain/scoreOps'
+import { hiddenRounds, isShown, shown, viewerReady, VIEWER_TABLES } from './visibleRounds'
 import { markCoursePlayed } from './coursesRepo'
 import type { Gender, HoleEntry, Round, RoundLength } from './types'
 import type { ApiCourse } from '@/api/types'
@@ -15,6 +18,7 @@ import {
   finishScoredRound,
   forgetScores,
   notifyScoresChanged,
+  opsOf,
 } from './scoreRepo'
 
 /**
@@ -67,7 +71,12 @@ export async function createDraftRound(
 /** Fetch a round by id, treating a soft-deleted (tombstoned) round as absent. */
 export async function getRound(id: string): Promise<Round | undefined> {
   const round = await db.rounds.get(id)
-  return round && !round.deletedAt ? round : undefined
+  return round && !round.deletedAt && (await isShown(round)) ? round : undefined
+}
+
+/** A round's score log, for display. Empty for a round {@link getRound} won't return. */
+export async function getRoundOps(id: string): Promise<ScoreOp[]> {
+  return (await getRound(id)) ? opsOf(id) : []
 }
 
 /**
@@ -79,31 +88,44 @@ export async function updateHoleInRound(
   index: number,
   patch: Partial<HoleEntry>,
 ): Promise<void> {
-  const hole = (await db.rounds.get(id))?.holes[index]
+  const hole = (await getRound(id))?.holes[index]
   if (!hole) throw new Error('Round not found')
   await enterHoleScore(id, hole.holeNumber, entryFromPatch(patch))
 }
 
 /** Update a round's free-text notes. */
 export async function updateRoundNotes(id: string, notes: string): Promise<void> {
-  await db.rounds.update(id, { notes, updatedAt: new Date().toISOString(), dirty: 1 })
+  await viewerReady()
+  await db.transaction('rw', VIEWER_TABLES, async () => {
+    const round = await db.rounds.get(id)
+    if (!round || !(await isShown(round))) return
+    await db.rounds.update(id, { notes, updatedAt: new Date().toISOString(), dirty: 1 })
+  })
 }
 
 /** All draft rounds, most-recently-updated first. Excludes tombstones. */
 export async function getDraftRounds(): Promise<Round[]> {
   const drafts = await db.rounds.where('status').equals('draft').toArray()
-  return drafts.filter((r) => !r.deletedAt).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+  const live = await shown(drafts.filter((r) => !r.deletedAt))
+  return live.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
 }
 
 /** All completed rounds, newest first (by play date). Excludes tombstones. */
 export async function getCompletedRounds(): Promise<Round[]> {
   const rounds = await db.rounds.where('status').equals('complete').toArray()
-  return rounds.filter((r) => !r.deletedAt).sort((a, b) => b.date.localeCompare(a.date))
+  const live = await shown(rounds.filter((r) => !r.deletedAt))
+  return live.sort((a, b) => b.date.localeCompare(a.date))
 }
 
 /** Count of live (non-tombstoned) rounds, for the Settings summary. */
 export async function countRounds(): Promise<number> {
-  return db.rounds.filter((r) => !r.deletedAt).count()
+  const live = await db.rounds.filter((r) => !r.deletedAt).toArray()
+  return (await shown(live)).length
+}
+
+/** How many rounds wait here for another account: all that anybody else may know of them. */
+export async function countHiddenRounds(): Promise<number> {
+  return (await hiddenRounds()).length
 }
 
 /**
@@ -116,7 +138,8 @@ export async function countRounds(): Promise<number> {
  */
 export async function hasAnyRound(): Promise<boolean> {
   const first = await db.rounds.filter((r) => !r.deletedAt).first()
-  return first !== undefined
+  if (!first) return false
+  return (await isShown(first)) || (await countRounds()) > 0
 }
 
 /** Finalize a draft: mark complete, refresh totals, stamp the course as played. */
@@ -139,9 +162,10 @@ export async function finalizeRound(id: string): Promise<void> {
  * server's answer to its first push may have been lost, so it leaves a tombstone.
  */
 export async function deleteRound(id: string): Promise<void> {
-  const deleted = await db.transaction('rw', db.rounds, db.scoreOps, db.linkState, async () => {
+  await viewerReady()
+  const deleted = await db.transaction('rw', [...VIEWER_TABLES, db.scoreOps], async () => {
     const round = await db.rounds.get(id)
-    if (!round) return false
+    if (!round || !(await isShown(round))) return false
     const neverSynced =
       round.version === undefined &&
       (round.status === 'draft' || round.owner === undefined || round.owner === 'local')

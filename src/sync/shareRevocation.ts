@@ -13,16 +13,20 @@ const BUDGET_MS = 15_000
 const BATCH = 5
 
 /**
- * Mark every link shared from this device to be taken down. Needs `shares` and
+ * Mark every link shared from this device to be taken down, except those to the
+ * rounds in `spare`. Needs `shares` and
  * `linkState` in the surrounding transaction. The share record goes, so that the
  * link is not handed out again the next time its round is shared.
  */
-export async function queueRevocations(now = Date.now()): Promise<void> {
-  const shares = await db.shares.toArray()
+export async function queueRevocations(
+  spare: ReadonlySet<string> = new Set(),
+  now = Date.now(),
+): Promise<void> {
+  const shares = await db.shares.filter((s) => !spare.has(s.id)).toArray()
   await db.linkState.bulkPut(
     shares.map((s) => ({ id: PREFIX + s.shareId, value: s.revokeToken, at: now })),
   )
-  await db.shares.clear()
+  await db.shares.bulkDelete(shares.map((s) => s.id))
 }
 
 const pending = () => db.linkState.where('id').startsWith(PREFIX)

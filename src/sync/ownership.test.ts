@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ApiCourse } from '@/api/types'
 import { exportBackup, importBackup } from '@/db/backup'
 import { db } from '@/db/db'
-import { createDraftRound, deleteRound } from '@/db/roundsRepo'
+import { createDraftRound, deleteRound, getCompletedRounds, getRound } from '@/db/roundsRepo'
 import { buildPhoneMessage, enterHoleScore, finishScoredRound, receiveWatchMessage } from '@/db/scoreRepo'
 import type { Round } from '@/db/types'
 import { enterScore } from '@/domain/scoreOps'
@@ -317,4 +317,64 @@ it('signing out removes the account and its rounds together', async () => {
   await clearAccountRounds()
   expect(await db.linkState.get('account')).toBeUndefined()
   expect((await db.rounds.get((await play())))?.owner).toBe('local')
+})
+
+describe('a round waiting for the last person', () => {
+  const waiting = async () => {
+    await signIn(A)
+    await settleOtherAccounts(A, 'pat@x')
+    const id = await play()
+    await db.shares.add({ id, shareId: `s-${id}`, revokeToken: 't', url: '', imageUrl: '', createdAt: '' })
+    await signIn(B)
+    await settleOtherAccounts(B, 'sam@x')
+    return id
+  }
+
+  it('is no part of the next one’s sign-out: not counted, not cleared', async () => {
+    const id = await waiting()
+    expect(await checkSignOut(account(B))).toMatchObject({ unsaved: 0, inProgress: 0, refused: 0 })
+    const own = await play()
+    expect(await checkSignOut(account(B))).toMatchObject({ unsaved: 1 })
+    await signOut(B)
+    expect(await db.rounds.toCollection().primaryKeys()).toEqual([id])
+    expect(await getCompletedRounds()).toEqual([])
+    await signIn(A)
+    expect((await getCompletedRounds()).map((r) => r.id)).toEqual([id])
+    expect(own).not.toBe(id)
+  })
+
+  it.each(['keep', 'erase'] as const)('outlives the next one’s account, links and all (%s)', async (choice) => {
+    const id = await waiting()
+    await play()
+    online = true
+    expect(await deleteAccount(account(B), choice)).toEqual({ ok: true })
+    expect(await db.rounds.get(id)).toMatchObject({ owner: A, dirty: 1 })
+    expect(await db.shares.get(id)).toBeDefined()
+    expect(await db.rounds.count()).toBe(choice === 'keep' ? 2 : 1)
+  })
+
+  it('is given to its owner’s new account if the old one was deleted meanwhile', async () => {
+    const id = await waiting()
+    await signOut(B)
+    await signIn('email|a2')
+    await settleOtherAccounts('email|a2', 'Pat@x')
+    expect((await db.rounds.get(id))?.owner).toBe('local')
+  })
+
+  it('is not touched by a sign-out in a tab that still shows its owner', async () => {
+    const id = await waiting()
+    await signOut(A)
+    expect(await db.rounds.get(id)).toMatchObject({ owner: A })
+    expect(await db.linkState.get('account')).toBeDefined()
+  })
+})
+
+it('a round started in a tab still showing someone else is the signed-in person’s', async () => {
+  await signIn(A)
+  await signIn(B) // in another tab; nothing in this one has noticed
+  const { id, owner } = await start()
+  expect(owner).toBe(B)
+  expect((await getRound(id))?.id).toBe(id)
+  await signIn(A)
+  expect(await getRound(id)).toBeUndefined()
 })

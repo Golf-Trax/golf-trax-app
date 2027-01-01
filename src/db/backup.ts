@@ -7,25 +7,25 @@
  */
 import { db } from './db'
 import { accountReady, newRoundOwner } from './accountRepo'
+import { getAllCachedCourses } from './coursesRepo'
 import type { Round } from './types'
+import { hiddenRounds, isShownTo, viewerId, VIEWER_TABLES } from './visibleRounds'
 import {
   type Backup,
   type BackupData,
   buildBackup,
 } from '@/domain/backup'
 
-/** Whether a round is waiting here for an account other than `owner` (`otherAccounts.ts`). */
-function isOthers(r: Round, owner: string): boolean {
-  return owner !== 'local' && !!r.owner && r.owner !== 'local' && r.owner !== owner
-}
-
-/** Read all tables and wrap them in a versioned, downloadable backup envelope. */
+/**
+ * Read all tables and wrap them in a versioned, downloadable backup envelope.
+ * Rounds waiting here for another account are left out.
+ */
 export async function exportBackup(): Promise<Backup> {
   await accountReady()
-  const owner = await newRoundOwner()
+  const viewer = await viewerId()
   const [courses, rounds, profile] = await Promise.all([
-    db.courses.toArray(),
-    db.rounds.filter((r) => !isOthers(r, owner)).toArray(),
+    getAllCachedCourses(),
+    db.rounds.filter((r) => isShownTo(viewer, r)).toArray(),
     db.profile.get('profile'),
   ])
   const data: BackupData = { courses, rounds, profile: profile ?? null }
@@ -65,9 +65,9 @@ function claim(r: Round, owner: string): Round | null {
  */
 export async function importBackup(data: BackupData): Promise<ImportResult> {
   await accountReady()
-  return db.transaction('rw', db.courses, db.rounds, db.profile, db.linkState, async () => {
+  return db.transaction('rw', [...VIEWER_TABLES, db.courses, db.profile], async () => {
     const owner = await newRoundOwner()
-    const waiting = new Set(await db.rounds.filter((r) => isOthers(r, owner)).primaryKeys())
+    const waiting = new Set((await hiddenRounds()).map((r) => r.id))
     const rounds = data.rounds
       .filter((r) => !waiting.has(r.id))
       .map((r) => claim(r, owner))
