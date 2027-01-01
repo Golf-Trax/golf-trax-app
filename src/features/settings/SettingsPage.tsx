@@ -12,7 +12,9 @@ import {
 } from '@/domain/backup'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { DownloadIcon, SpinnerIcon, UploadIcon } from '@/components/icons'
+import { nativePlatform } from '@/native/platform'
 import { AccountSection } from './AccountSection'
+import { saveTextFile } from './saveTextFile'
 
 /** A staged import awaiting user confirmation (parsed but not yet written). */
 interface PendingImport {
@@ -45,19 +47,21 @@ export function SettingsPage() {
     setStatus({ kind: 'working' })
     try {
       const backup = await exportBackup()
-      const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' })
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = backupFilename(backup.exportedAt)
-      document.body.appendChild(a)
-      a.click()
-      a.remove()
-      URL.revokeObjectURL(url)
+      const result = await saveTextFile(
+        backupFilename(backup.exportedAt),
+        JSON.stringify(backup, null, 2),
+      )
+      if (result === 'dismissed') {
+        setStatus({ kind: 'idle' })
+        return
+      }
       const total = backup.data.rounds.length
       setStatus({
         kind: 'success',
-        message: `Exported ${total} ${total === 1 ? 'round' : 'rounds'} to a backup file.`,
+        message:
+          result === 'shared'
+            ? `Backup of ${total} ${total === 1 ? 'round' : 'rounds'} passed to the app you chose. Check that it’s there.`
+            : `Exported ${total} ${total === 1 ? 'round' : 'rounds'} to a backup file.`,
       })
     } catch {
       setStatus({ kind: 'error', message: 'Something went wrong creating the backup.' })
@@ -153,7 +157,9 @@ export function SettingsPage() {
           <input
             ref={fileInputRef}
             type="file"
-            accept="application/json,.json"
+            // Android greys out a backup whose app doesn't label it as JSON (mail and
+            // cloud drives often don't), so show every file there; parseBackup checks it.
+            accept={nativePlatform() === 'android' ? undefined : 'application/json,.json'}
             className="sr-only"
             onChange={handleFileChosen}
             aria-hidden

@@ -8,7 +8,7 @@ import { execFileSync, spawn } from 'node:child_process'
 import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
-import { entryFor, Page, startRound, until } from './webview.mjs'
+import { entryFor, Page, sleep, startRound, until } from './webview.mjs'
 
 const [avd, apk, shots] = process.argv.slice(2)
 const APP = 'app.golftrax'
@@ -81,6 +81,17 @@ async function enterHoles(page, from, to) {
   }
 }
 
+/** Another app's screen opens over ours, and Back closes it. */
+async function leavesAppAndReturns(what, shot) {
+  const ours = () =>
+    /ResumedActivity.*/.exec(adb('shell', 'dumpsys', 'activity', 'activities'))?.[0].includes(`${APP}/`)
+  await until(what, () => ours() === false)
+  await sleep(2000) // Let it finish sliding in.
+  screenshot(shot)
+  adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+  await until(`${what} to close`, ours)
+}
+
 try {
   await powerOn()
   adb('install', '-r', apk)
@@ -131,6 +142,20 @@ try {
   assert.deepEqual(round.holes, expected(18))
   screenshot('phone-5-restored-from-vault')
   console.log('All 18 holes came back from the vault')
+
+  // Exporting a backup writes the file and opens the phone's share sheet.
+  await page.tap('Settings')
+  await page.tap('Export backup')
+  const backup = await until('the backup to be written', () =>
+    JSON.parse(adb('shell', `run-as ${APP} sh -c 'cat cache/exports/*.json'`)),
+  )
+  assert.deepEqual(backup.data.rounds.map((r) => r.id), [round.id])
+  await leavesAppAndReturns('the share sheet', 'phone-6-share-sheet')
+
+  // Importing opens the phone's file picker.
+  await page.tap('Import backup')
+  await leavesAppAndReturns('the file picker', 'phone-7-file-picker')
+  await page.sees('Import backup')
   page.close()
 } catch (err) {
   try {

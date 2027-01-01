@@ -4,6 +4,7 @@
  * none of it is in the web bundle.
  */
 import { App } from '@capacitor/app'
+import { clearSharedFiles } from '@/native/share'
 import { startVault } from '@/native/vault'
 import { WatchBridge } from '@/native/watchBridge'
 import { router } from '@/router'
@@ -28,6 +29,7 @@ function goBack(canGoBack: boolean): void {
  */
 export async function startNative(): Promise<void> {
   void App.addListener('backButton', ({ canGoBack }) => goBack(canGoBack))
+  void clearSharedFiles()
   const vault = startVault()
   void vault.restored
     .then(() => startLink(WatchBridge))

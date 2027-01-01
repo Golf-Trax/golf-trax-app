@@ -63,6 +63,8 @@ jobs:
         env:
           # The build must ignore a key left in the environment.
           VITE_GOLF_API_KEY: must-not-ship
+          VITE_API_ORIGIN: ${{ vars.VITE_API_ORIGIN }}
+          VITE_AUTH0_NATIVE_CLIENT_ID: ${{ vars.VITE_AUTH0_NATIVE_CLIENT_ID }}
       - name: No API key in the build
         run: '! grep -r must-not-ship dist-native'
       - run: npx cap sync android

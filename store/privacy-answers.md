@@ -26,6 +26,7 @@ worded differently, answer from the evidence column.
 | Analytics. None in the store apps | `vite.config.ts` empties `VITE_GA_MEASUREMENT_ID` for the native build, so `src/analytics/config.ts` returns null and `gtag.js` never loads |
 | Rounds in progress | Only completed rounds sync (`docs/PHASE2.md` §11) |
 | Watch messages. Never sent to our server | `src/watch/`. Apple or Google carries them; Google may relay them, end-to-end encrypted |
+| Exported backup file. Goes only to the app the person picks in the share sheet | `src/native/share.ts`; the copy in the app's cache is deleted at the next launch or export |
 | Ads, advertising ID, purchases, contacts, photos, health data | No such SDK, permission or code |
 
 ## Apple: App Privacy
@@ -46,6 +47,10 @@ and Health & Fitness. Scores are typed in, not measured by a sensor.
 
 `ios/App/App/PrivacyInfo.xcprivacy` must list the same five, with Search History
 and Other Data unlinked.
+
+The same file declares one "required reason" API: file timestamps, reason C617.1
+(files inside the app's own folders), because of `@capacitor/filesystem`. That is
+a declaration in the app, not a question on the form, and collects nothing.
 
 **Search History** can be dropped only once the owner has confirmed both that
 GolfCourseAPI does not keep searches and that Application Insights is off for the

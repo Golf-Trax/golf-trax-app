@@ -4,6 +4,7 @@ import { buildShareCard, shareHighlight, shareTitle } from '@/domain/shareCard'
 import { getShareForRound, saveShare } from '@/db/sharesRepo'
 import { createShare, ShareError } from '@/api/shareApi'
 import { trackEvent } from '@/analytics/gtag'
+import { isNative } from '@/native/platform'
 
 export type ShareState =
   | { kind: 'idle' }
@@ -112,7 +113,17 @@ export async function shareLink(
       highlight_kind: highlight?.kind ?? 'none',
     })
 
-  if (typeof navigator !== 'undefined' && navigator.share) {
+  if (import.meta.env.MODE === 'native' && isNative()) {
+    try {
+      const { shareLinkNatively } = await import('@/native/share')
+      const title = shareTitle(round)
+      const result = await shareLinkNatively({ title, text: title, url })
+      if (result === 'shared') track('native')
+      return result
+    } catch {
+      // Fall through to the clipboard, as below.
+    }
+  } else if (typeof navigator !== 'undefined' && navigator.share) {
     try {
       await navigator.share({ title: shareTitle(round), text: shareTitle(round), url })
       track('native')

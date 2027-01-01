@@ -35,6 +35,18 @@
             </intent-filter>
         </activity>
 
+        <!-- Lets the app chosen in the share sheet read an exported backup, and nothing else.
+             The share plugin looks for exactly this authority. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
         <!-- Woken by Google Play services when the watch has new scores, app open or not.
              Only data written by an app with our id and signing key is delivered. -->
         <service

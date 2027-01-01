@@ -6,9 +6,19 @@
 	<false/>
 	<key>NSPrivacyTrackingDomains</key>
 	<array/>
-	<!-- None: ScoreCore avoids the file-time, disk-space and defaults APIs on purpose. -->
+	<!-- @capacitor/filesystem, used to export a backup, can read file times inside the app's
+	     own folders. Our own code avoids the file-time, disk-space and defaults APIs. -->
 	<key>NSPrivacyAccessedAPITypes</key>
-	<array/>
+	<array>
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>C617.1</string>
+			</array>
+		</dict>
+	</array>
 	<!-- Keep in step with store/privacy-answers.md.
 	     The first three leave the phone only for people who sign in. -->
 	<key>NSPrivacyCollectedDataTypes</key>

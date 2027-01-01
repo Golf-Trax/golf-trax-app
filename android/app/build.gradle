@@ -10,7 +10,7 @@ android {
 
     defaultConfig {
         // Phone and watch share this id, and so must share a signing key and never
-        // a version code: the phone stays below 1,000,000, the watch above it.
+        // a version code: the phone stays below 20,000,000, the watch above it.
         applicationId = 'app.golftrax'
         minSdk = rootProject.ext.minSdkVersion
         targetSdk = rootProject.ext.targetSdkVersion

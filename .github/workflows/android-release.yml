@@ -1,0 +1,133 @@
+name: Android release
+
+# Builds the signed phone and watch bundles for Google Play. It uploads nothing to
+# any store: download them from the run and follow docs/STORES.md.
+on:
+  workflow_dispatch:
+    inputs:
+      version_code:
+        description: Version number for Google Play. Must be higher than the last one uploaded.
+        required: true
+        type: string
+
+concurrency:
+  group: android-release
+
+permissions:
+  contents: read
+
+jobs:
+  bundles:
+    name: Signed bundles
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24 # the Capacitor CLI's minimum
+          cache: npm
+      - run: npm ci
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1
+
+      - name: Ready for a store?
+        run: node store/check.mjs
+
+      # Secrets go only to this step and the signing step, never to npm or Gradle.
+      - name: Signing key and settings present?
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_BASE64 }}
+          PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PASSWORD }}
+          ALIAS: ${{ secrets.ANDROID_UPLOAD_KEY_ALIAS }}
+          VERSION_CODE: ${{ inputs.version_code }}
+          API_ORIGIN: ${{ vars.VITE_API_ORIGIN }}
+          NATIVE_CLIENT_ID: ${{ vars.VITE_AUTH0_NATIVE_CLIENT_ID }}
+        run: |
+          missing=()
+          [ -n "$KEYSTORE" ] || missing+=(ANDROID_UPLOAD_KEYSTORE_BASE64)
+          [ -n "$PASSWORD" ] || missing+=(ANDROID_UPLOAD_KEYSTORE_PASSWORD)
+          [ -n "$ALIAS" ] || missing+=(ANDROID_UPLOAD_KEY_ALIAS)
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::The apps can't be signed yet. Add these repository secrets (docs/STORES.md, step 10): ${missing[*]}"
+            exit 1
+          fi
+          # The watch uses 20,000,000 + this number, so the phone must stay below that.
+          if ! [[ "$VERSION_CODE" =~ ^[1-9][0-9]{0,7}$ ]] || [ "$VERSION_CODE" -ge 20000000 ]; then
+            echo "::error::The version number must be a whole number from 1 to 19999999."
+            exit 1
+          fi
+          if [ -n "$API_ORIGIN" ] && [[ "$API_ORIGIN" != https://* ]]; then
+            echo "::error::The repository variable VITE_API_ORIGIN must start with https://"
+            exit 1
+          fi
+          if [ -z "$NATIVE_CLIENT_ID" ]; then
+            echo "::warning::The repository variable VITE_AUTH0_NATIVE_CLIENT_ID is not set, so these apps will have no sign-in. The store texts say they do."
+          fi
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+          cache-dependency-path: |
+            android/*.gradle
+            android/*/build.gradle*
+            android/gradle/wrapper/gradle-wrapper.properties
+      - name: Build the web app for the phone
+        run: npm run build:native
+        env:
+          # Public values. Unset ones are empty, which the app treats as not given.
+          VITE_API_ORIGIN: ${{ vars.VITE_API_ORIGIN }}
+          VITE_AUTH0_NATIVE_CLIENT_ID: ${{ vars.VITE_AUTH0_NATIVE_CLIENT_ID }}
+      - run: npx cap sync android
+      - name: The committed Capacitor files are current
+        run: git diff --exit-code -- android
+      - name: Test and build both apps
+        working-directory: android
+        env:
+          VERSION_CODE: ${{ inputs.version_code }}
+        run: >-
+          ./gradlew "-PgolftraxVersionCode=$VERSION_CODE"
+          :scorecore:test :app:testDebugUnitTest :wear:testDebugUnitTest
+          :app:bundleRelease :wear:bundleRelease
+
+      # One key for both: the watch and phone only talk to each other if it matches.
+      - name: Sign
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_BASE64 }}
+          PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PASSWORD }}
+          ALIAS: ${{ secrets.ANDROID_UPLOAD_KEY_ALIAS }}
+          VERSION_CODE: ${{ inputs.version_code }}
+        run: |
+          set -euo pipefail
+          key="$RUNNER_TEMP/upload.keystore"
+          trap 'rm -f "$key"' EXIT
+          (umask 077; base64 --decode <<< "$KEYSTORE" > "$key") || {
+            echo "::error::ANDROID_UPLOAD_KEYSTORE_BASE64 is not valid base64"
+            exit 1
+          }
+          mkdir bundles
+          sign() {
+            jarsigner -keystore "$key" -storepass:env PASSWORD \
+              -sigalg SHA256withRSA -digestalg SHA-256 \
+              -signedjar "$2" "$1" "$ALIAS" > jarsigner.txt || { cat jarsigner.txt; exit 1; }
+            jarsigner -verify "$2" | grep -q '^jar verified' || {
+              echo "::error::$2 is not signed"
+              exit 1
+            }
+          }
+          sign android/app/build/outputs/bundle/release/app-release.aab "bundles/golftrax-phone-$VERSION_CODE.aab"
+          sign android/wear/build/outputs/bundle/release/wear-release.aab "bundles/golftrax-watch-$VERSION_CODE.aab"
+          {
+            echo "Built from \`$GITHUB_SHA\`. Upload key fingerprint, to compare with Play Console:"
+            echo '```'
+            keytool -printcert -jarfile "bundles/golftrax-phone-$VERSION_CODE.aab" | grep 'SHA256:'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: google-play-bundles-${{ inputs.version_code }}
+          path: bundles/*.aab
+          if-no-files-found: error
+          retention-days: 30

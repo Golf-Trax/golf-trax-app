@@ -57,6 +57,9 @@ jobs:
 
       - name: Build the web app
         run: npm run build:native
+        env:
+          VITE_API_ORIGIN: ${{ vars.VITE_API_ORIGIN }}
+          VITE_AUTH0_NATIVE_CLIENT_ID: ${{ vars.VITE_AUTH0_NATIVE_CLIENT_ID }}
 
       # Generate first: Capacitor reads the generated project.
       - name: Generate the Xcode project

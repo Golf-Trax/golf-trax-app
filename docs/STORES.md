@@ -48,7 +48,7 @@ Cost: nothing. Wait: none.
 
 1. Put the publisher's legal name and a public contact email in `src/features/legal/publisher.ts`. Use a shared address such as `support@`, not a personal one. Someone must read it: people who can't sign in will write there to have accounts deleted, and others to have shared pages removed.
 2. Run `node store/check.mjs`. It fails until both are filled in.
-3. In Auth0, create the **Native** application for the store apps, with emailed codes turned on, and put its client ID in the build as `VITE_AUTH0_NATIVE_CLIENT_ID`. Without it the apps work but have no sign-in.
+3. In Auth0, create the **Native** application for the store apps, with emailed codes turned on, and save its client ID on GitHub as the repository **variable** `VITE_AUTH0_NATIVE_CLIENT_ID` (Settings → Secrets and variables → Actions → Variables). Without it the apps work but have no sign-in.
 4. Turn on account deletion on the server: "Account deletion settings" in [`PHASE2-SETUP.md`](PHASE2-SETUP.md). Until then, the delete button says it isn't available, and **both stores can reject that**.
 5. Deploy the website, then open `https://golftrax.app/privacy` and `https://golftrax.app/delete-account` directly. Delete a test account from the second.
 
@@ -98,15 +98,40 @@ Cost: nothing. Wait: none.
 2. Paste the texts from `store/google/en-US/`. Category: Sports.
 3. Add a 512 × 512 icon, a 1024 × 500 feature graphic and at least two phone screenshots.
 4. Under App content, fill in every form from [`store/privacy-answers.md`](../store/privacy-answers.md). In **Data safety**, the account deletion URL is `https://golftrax.app/delete-account`.
-5. Accept Play App Signing. Keep a safe copy of the upload key.
+5. Accept Play App Signing.
 
 ## 10. Upload the first Android version by hand
 
 Cost: nothing. Wait: minutes.
 
-Google's upload service can't create an app's first release. Upload the phone
-bundle (`.aab`) yourself under Internal testing, and install it on a real phone.
-Later versions can be uploaded automatically.
+**Once, before the first build:**
+
+1. Make an upload key. `keytool` comes with Java, and asks you to choose a password:
+
+   ```bash
+   keytool -genkeypair -keystore upload.keystore -storetype PKCS12 \
+     -alias upload -keyalg RSA -keysize 4096 -validity 10000
+   ```
+
+2. Keep `upload.keystore` and its password somewhere safe, and never in the project. Google can replace a lost upload key, but it takes a request and a wait.
+3. On GitHub, open Settings → Secrets and variables → Actions, and add:
+
+| Name | Kind | Value |
+| --- | --- | --- |
+| `ANDROID_UPLOAD_KEYSTORE_BASE64` | Secret | The output of `base64 < upload.keystore` |
+| `ANDROID_UPLOAD_KEYSTORE_PASSWORD` | Secret | The password you chose. The key and the file must share it, as they do with the command above |
+| `ANDROID_UPLOAD_KEY_ALIAS` | Secret | `upload` |
+| `VITE_AUTH0_NATIVE_CLIENT_ID` | Variable | The client ID from step 4. It is public. Without it the apps have no sign-in |
+| `VITE_API_ORIGIN` | Variable | Leave it out. Only needed if the server moves from `https://golftrax.app` |
+
+**For every version:**
+
+1. On GitHub, open Actions → **Android release** → Run workflow. Enter a version number higher than the last one you uploaded: 1 the first time. The workflow must be on the `main` branch for the button to show.
+2. It stops with a message if the publisher details or the signing secrets are missing. Otherwise, download `google-play-bundles` from the finished run. It holds one file for the phone and one for the watch, signed with the same key. Nothing is sent to Google.
+3. Upload the phone file yourself under Internal testing, and install it on a real phone.
+
+Google's upload service can't create an app's first release, so the first one must
+be uploaded by hand. Later ones could be automated.
 
 ## 11. Add the Wear OS app
 
@@ -114,7 +139,7 @@ Cost: nothing. Wait: a separate review, a few days*.
 
 1. Test and release → Advanced settings → **Form factors** → Add → **Wear OS**. Agree to its review policy.
 2. Add at least one square watch screenshot, showing only the app: no watch frame and no added text.
-3. Upload the watch bundle to the **Wear OS track**, which is separate from the phone's. It has the same package name and signing key, and its own version number.
+3. Upload the watch file from step 10 to the **Wear OS track**, which is separate from the phone's. It has the same package name and signing key, and its own version number.
 
 If the watch app is refused, it can hold up later changes to the listing until it
 is fixed.

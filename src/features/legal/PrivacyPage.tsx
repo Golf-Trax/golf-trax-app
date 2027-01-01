@@ -44,7 +44,7 @@ export function PrivacyPage({ publisher = PUBLISHER }: { publisher?: Publisher }
         <P>
           In the iPhone and Android apps, your phone’s own backup to iCloud or Google may include
           a copy of your rounds. You control that in your phone’s settings. A backup file you export
-          from GolfTrax goes only where you save it.
+          from GolfTrax goes only where you save or send it.
         </P>
       </Section>
 

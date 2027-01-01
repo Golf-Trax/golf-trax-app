@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Written by src/native/share.ts. -->
+<paths>
+    <cache-path
+        name="exports"
+        path="exports/" />
+</paths>
