@@ -27,6 +27,8 @@ export function RoundHistoryCard({ round, now }: RoundHistoryCardProps) {
         <p className="truncate text-xs text-slate-500">
           {round.teeName} · {ROUND_LENGTH_LABEL[round.roundLength]}
           {!totals.isComplete && ` · ${totals.holesEntered}/${totals.holesTotal} holes`}
+          {/* Ids with `~` are copies kept by a restore or a sync conflict. */}
+          {round.id.includes('~') && ' · Kept copy'}
         </p>
       </div>
 

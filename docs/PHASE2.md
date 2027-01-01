@@ -119,8 +119,8 @@ sequenceDiagram
     the server ignores any of these that appear in a request body and always
     (re)stamps them (§11.7).
   - **Tombstone TTL:** deleted documents carry a Cosmos per-item `ttl` so the
-    server garbage-collects them 90 days after `deletedAt` (§11.3). A device
-    whose pull cursor is older than the TTL must full-resync rather than trust
+    server garbage-collects them 90 days after accepting them (§11.3). A device
+    that last synced longer ago than the TTL must full-resync rather than trust
     deltas.
 - **Container `profile`** — one document per user (`id === userId`), storing the
   profile (display name, sync metadata). Partition key `/userId`. The profile
@@ -214,7 +214,7 @@ concurrent edit (§11.2).
     local round is unchanged since it was pushed; otherwise leave it dirty for
     the next round-trip. Rejected records (stale base version) tell the client to
     pull and re-apply.
-- `GET /api/sync/pull?since=<serverTs>&sinceId=<id>&limit=100`
+- `GET /api/sync/pull?since=<serverTs>&sinceId=<id>&limit=100&syncedAt=<ms>`
   - Returns the user's rounds ordered by `(serverTs, id)` with
     `(serverTs, id) > (since, sinceId)` (including tombstones), plus the new
     `maxTs`/`maxId` keyset cursor and a continuation flag. The first page of a
@@ -223,8 +223,9 @@ concurrent edit (§11.2).
     idempotent LWW so re-seeing is harmless (§11.9). Keyset (not OFFSET) paging
     is required so records sharing a timestamp can't be skipped across pages;
     the cursor field is a server-owned `serverTs`, not `_ts` (§5.1a).
-  - If `since` is older than the tombstone TTL, the server signals **full
-    resync** instead of a delta (§11.3).
+  - Also returns `serverNow`. The client stores the one from the first page of
+    a completed run as `syncedAt`. If `syncedAt` is older than the tombstone
+    TTL, the server signals **full resync** instead of a delta (§11.3).
 - A single round-trip = push local changes, then pull remote changes since the
   stored cursor and apply LWW locally. The client persists the new cursor **in
   the same Dexie transaction** that applies the pulled changes, so a crash can
@@ -372,11 +373,21 @@ older base version — a deleted round is never resurrected by a later edit.
 Genuine equal-`version` collisions are impossible because the server assigns
 `version`, so there is no nondeterministic tie to break.
 
+The winner takes the round's id, but an unpushed edit is never discarded: if it
+differs from the winner (including a delete made elsewhere), it is kept as a
+copy under a new id (`{id}~1`, as in §11.13). Not copied: our own write whose
+reply was lost, an unpushed delete (it stays deleted), and a restored backup
+older than the server's copy (its note is kept if the server's has none).
+
 ### 11.3 Tombstone retention = 90 days, then full resync
 
 **Decision:** tombstones carry a Cosmos per-item `ttl` and are GC'd 90 days after
-`deletedAt`. A device whose pull cursor is older than 90 days must **full
-resync** (server signals this on `pull`) instead of trusting a delta.
+the server accepts them (so a delete pushed late still spreads). A device that
+last completed a pull more than 90 days ago must **full resync** (server signals
+this on `pull`) instead of trusting a delta. It judges this on `syncedAt`, never
+on the pull cursor: the cursor is only as recent as the newest round. A full
+resync re-reads everything first, then drops only synced rounds the server no
+longer has. Unpushed edits are never dropped.
 
 **Why:** without a TTL, `pull` payloads grow forever (rising RU cost). With a
 TTL but no resync rule, a long-offline device never learns of a delete and
@@ -402,6 +413,10 @@ sign-in, account-adopted local rounds have their `owner` rewritten to the
 
 **Why put the field in 2b, not 2c:** the logout *behavior* is 2c, but the *field*
 must exist in the `version(2)` migration or we pay for a second migration later.
+
+Sign-out first pushes outstanding changes. If any cannot be pushed, nothing is
+deleted until the golfer chooses between staying signed in and discarding them.
+A push never includes another account's rounds.
 
 ### 11.6 Profile syncs by the same LWW
 

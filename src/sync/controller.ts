@@ -8,7 +8,7 @@
  * exponential-backoff retry (5s → 5min cap); any success or explicit trigger
  * cancels the pending retry.
  */
-import { sync, type GetToken } from './syncClient'
+import { clearAccountRounds, sync, whenSyncIdle, type GetToken } from './syncClient'
 import { useSyncStore } from './syncStore'
 
 let context: { getToken: GetToken; userId: string } | null = null
@@ -68,4 +68,28 @@ export function triggerSync(): void {
     if (status === 'error') scheduleRetry()
     else cancelRetry()
   })
+}
+
+/**
+ * Push what is outstanding, then clear the account's data from this device.
+ * Resolves to 0 when cleared (the caller then logs out), or to the number of
+ * rounds whose changes could not be pushed, in which case nothing was deleted.
+ * Background sync is stopped first so it cannot re-download what was cleared.
+ */
+export async function clearForSignOut(
+  getToken: GetToken,
+  userId: string,
+  { discardUnsynced = false } = {},
+): Promise<number> {
+  clearSyncContext()
+  let remaining: number | undefined
+  try {
+    await whenSyncIdle()
+    if (!discardUnsynced && navigator.onLine !== false) await sync(getToken, userId)
+    remaining = await clearAccountRounds({ discardUnsynced })
+    return remaining
+  } finally {
+    // Still signed in: resume background sync.
+    if (remaining !== 0) setSyncContext(getToken, userId)
+  }
 }

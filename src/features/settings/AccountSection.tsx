@@ -7,9 +7,11 @@
  * via Universal Login). Signed in → the account email, a live sync-status line,
  * and sign-out. Nothing here blocks on the network (§7).
  */
+import { useState } from 'react'
 import { useAuth } from '@/auth/authContext'
 import { useSyncStore, type SyncStatus } from '@/sync/syncStore'
-import { clearAccountRounds } from '@/sync/syncClient'
+import { clearForSignOut } from '@/sync/controller'
+import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { SpinnerIcon } from '@/components/icons'
 
 const STATUS_TEXT: Record<SyncStatus, string> = {
@@ -38,7 +40,11 @@ function StatusLine() {
 }
 
 export function AccountSection() {
-  const { isConfigured, isLoading, isAuthenticated, email, login, logout } = useAuth()
+  const { isConfigured, isLoading, isAuthenticated, userId, email, login, logout, getToken } =
+    useAuth()
+  const [signingOut, setSigningOut] = useState(false)
+  /** Rounds whose changes would be lost by signing out, awaiting a choice. */
+  const [unsynced, setUnsynced] = useState(0)
 
   // Local-only build: no account surface at all.
   if (!isConfigured) return null
@@ -46,9 +52,18 @@ export function AccountSection() {
   // Sign-out clears this device's account-owned rounds before redirecting, so a
   // shared device never leaks one account's synced data into the next session
   // (§11.5). Local-only rounds are kept; account rounds re-pull on next sign-in.
-  async function handleSignOut() {
-    await clearAccountRounds()
-    logout()
+  // Changes that cannot be pushed first are only discarded if the golfer says so.
+  async function handleSignOut(discardUnsynced = false) {
+    if (!userId) return
+    setUnsynced(0)
+    setSigningOut(true)
+    try {
+      const remaining = await clearForSignOut(getToken, userId, { discardUnsynced })
+      if (remaining) setUnsynced(remaining)
+      else logout()
+    } finally {
+      setSigningOut(false)
+    }
   }
 
   return (
@@ -77,11 +92,23 @@ export function AccountSection() {
           </div>
           <button
             type="button"
-            onClick={handleSignOut}
+            onClick={() => void handleSignOut()}
+            disabled={signingOut}
             className="mt-4 flex min-h-[48px] w-full items-center justify-center rounded-xl border border-slate-300 bg-white px-4 py-3 font-semibold text-slate-700 active:bg-slate-50"
           >
-            Sign out
+            {signingOut ? 'Signing out…' : 'Sign out'}
           </button>
+          {unsynced > 0 && (
+            <ConfirmDialog
+              title="Changes not synced yet"
+              message={`${unsynced} ${unsynced === 1 ? 'round has' : 'rounds have'} changes that exist only on this device. Signing out deletes them for good. Stay signed in to sync them later.`}
+              confirmLabel="Delete and sign out"
+              cancelLabel="Stay signed in"
+              destructive
+              onConfirm={() => void handleSignOut(true)}
+              onCancel={() => setUnsynced(0)}
+            />
+          )}
         </>
       ) : (
         <>
