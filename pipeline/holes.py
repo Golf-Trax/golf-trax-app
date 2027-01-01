@@ -218,6 +218,8 @@ def hole_tees(C, holes, free=None, tee_nums=True):
     if not hl or not len(C.T):
         return
     L = np.array([h['line'] for h in hl], object)
+    S = np.array([start_of(h) for h in hl])
+    U = np.array([first_leg(h['line']) for h in hl])
     for t, (fid, p, tags) in enumerate(C.T):
         if free is not None and t not in free:
             continue
@@ -229,6 +231,9 @@ def hole_tees(C, holes, free=None, tee_nums=True):
         ok = np.where(behind, off < 110, (off < 30 + 0.06 * along) & (along < np.minimum(0.55 * ln, 260)) & (ln - along > 50))
         ref = poly_number(tags) if tee_nums else None
         cost = np.where(behind, off * 0.9, off + 0.05 * along)
+        v = C.tc[t] - S                                     # a back tee sits in line; one well to the side is a neighbour's
+        back, side = -(v * U).sum(1), np.abs(v[:, 0] * U[:, 1] - v[:, 1] * U[:, 0])
+        ok &= ~behind | (side < 27) | (back < 14)
         if ref:
             hit = np.array([h['n'] in ref[0] for h in hl])
             ok |= hit & (off < 150) & (along < 0.7 * ln)
@@ -282,6 +287,54 @@ def split_loops(C, holes):
 
 def start_of(h):
     return np.asarray(h['line'].coords[0])[:2] if h.get('line') is not None else None
+
+
+def first_leg(line):
+    """Unit vector of the opening shot."""
+    c = np.asarray(line.coords)[:, :2]
+    k = next((i for i in range(1, len(c)) if np.hypot(*(c[i] - c[0])) > 20), len(c) - 1)
+    return (c[k] - c[0]) / max(np.hypot(*(c[k] - c[0])), 1e-6)
+
+
+def length_from(C, h, p):
+    """Metres along the play line from p to the middle of the green."""
+    if h['g'] is None:
+        return float(np.hypot(*(end_of(h) - p)))
+    v = fmb(h['line'], C.gp[h['g']], at=p) if h.get('line') is not None else None
+    return v[1] * YD if v else float(np.hypot(*(C.gc[h['g']] - p)))
+
+
+# Where the back markers stand on the rearmost box: share of the way from its centre to its back edge, by number of
+# boxes on the hole. Few boxes means one box holds several sets of markers. Fitted on OSM distance tags (half 0 of
+# data/dev_cards.json), checked on the other half.
+BACK = {1: 0.8, 2: 0.7, 3: 0.5, 4: 0.3}
+
+
+def tee_spots(C, h):
+    """[(tee index or None, (x, y))], longest first. Boxes are taken at their centre, except the rearmost: see BACK.
+    A drawn line that starts behind every box marks a back tee nobody outlined, or the back of a long box."""
+    ts = sorted(h['tees'], key=lambda t: -length_from(C, h, C.tc[t]))
+    if h.get('line') is None:
+        return [(t, C.tc[t]) for t in ts]
+    s = start_of(h)
+    if not ts:
+        return [(None, s)] if h['method'] == 'line' else []
+    k, u = ts[0], first_leg(h['line'])
+    half = float(((C.tc[k] - shapely.get_coordinates(C.tp[k])) @ u).max())
+    a = BACK.get(len(ts), 0.1)
+    if half > 11 and len(ts) < 5:
+        a = max(a, 0.7)
+    shift = a * half
+    out = [(t, C.tc[t]) for t in ts]
+    if h['method'] == 'line':
+        d = C.tc[k] - s
+        back, side = float(d @ u), abs(float(d[0] * u[1] - d[1] * u[0]))
+        if back > half + 4 and back > 8:
+            return [(None, s)] + out
+        if side < 30:
+            shift = max(shift, min(back, half))
+    out[0] = (k, C.tc[k] - u * shift)
+    return out
 
 
 def end_of(h):
@@ -459,8 +512,8 @@ def play_line(C, tee, g):
         P = np.vstack(seg); w = np.concatenate([np.full(33, np.hypot(*(r - q)) / 33) for q, r in zip(pts[:-1], pts[1:])])
         far = (np.hypot(*(P - a).T) > 130) & (np.hypot(*(P - b).T) > 25)
         out = ~shapely.contains_xy(F, P[:, 0], P[:, 1]) & far
-        return float((w * out).sum() + 1.2 * (w.sum() - d))       # metres off the fairway + metres of detour
-    best, bs = None, score([a, b]) - 12                           # a bend has to earn its place
+        return float((w * out).sum() + 0.8 * (w.sum() - d))       # metres off the fairway + metres of detour
+    best, bs = None, score([a, b]) - 5                           # a bend has to earn its place
     for t in np.arange(0.3, 0.86, 0.06):
         for o in np.arange(-130, 131, 13.0):
             p = a + u * d * t + n * o
@@ -677,29 +730,41 @@ def fill_gaps(C, hs):
                 h['conf'] = round(h['conf'] * 0.9, 3)
 
 
+def doubt_of(C, h, spots):
+    """Why the yardage of a hole may be badly off, or None. It catches only a minority of the bad ones: most are
+    back tees nobody outlined, which leave no trace."""
+    if h['g'] is None:
+        return 'no green'
+    if not spots:
+        return 'no tee'
+    y = length_from(C, h, np.asarray(spots[0][1])) / YD
+    lo, hi = {3: (80, 255), 4: (240, 500), 5: (430, 660)}.get(h['par'], (60, 700))
+    if not lo <= y <= hi:
+        return 'length'
+    if h['method'] == 'line' and y - h['line'].length / YD > 60:
+        return 'far tee'
+    if h['method'] != 'line' and h['conf'] < 0.6:
+        return 'guess'
+    return None
+
+
 def rows_of(cid, C, hs, prac):
     out = []
     for h in hs:
         ln = h['line']
-        tees = []
-        if h['g'] is not None:
-            tees = sorted(h['tees'], key=lambda t: -np.hypot(*(C.tc[t] - C.gc[h['g']])))
-        else:
-            e = end_of(h); tees = sorted(h['tees'], key=lambda t: -np.hypot(*(C.tc[t] - e)))
         tl = []
-        for t in tees:
-            q = C.f.back(shapely.Point(C.tc[t]))
-            tl.append({'feature_id': C.T[t][0], 'lon': q.x, 'lat': q.y, 'colour': C.T[t][2].get('tee') or C.T[t][2].get('colour')})
-        if ln is not None and h['method'] == 'line' and not tl:        # no drawn tee: the line's own start
-            q = C.f.back(shapely.Point(ln.coords[0]))
-            tl.append({'feature_id': None, 'lon': q.x, 'lat': q.y, 'colour': None})
+        spots = tee_spots(C, h)
+        for t, p in spots:
+            q = C.f.back(shapely.Point(p))
+            tags = C.T[t][2] if t is not None else {}
+            tl.append({'feature_id': C.T[t][0] if t is not None else None, 'lon': q.x, 'lat': q.y, 'colour': tags.get('tee') or tags.get('colour')})
         out.append(dict(course_id=cid, kind='hole', loop=h['loop'] or None, loop_guessed=bool(h.get('guessed_loop')), number=h['n'], par=h['par'],
                         green_feature_id=C.G[h['g']][0] if h['g'] is not None else None, tees=tl,
                         line=C.f.back(ln).wkb if ln is not None else None, length_m=round(ln.length, 1) if ln is not None else None,
-                        method=h['method'], confidence=float(h['conf']), osm_id=h['osm']))
+                        method=h['method'], confidence=float(h['conf']), osm_id=h['osm'], doubt=doubt_of(C, h, spots)))
     for g in prac:
         out.append(dict(course_id=cid, kind='practice', loop=None, loop_guessed=False, number=None, par=None, green_feature_id=C.G[g][0], tees=[],
-                        line=None, length_m=None, method='inferred', confidence=0.8 if says_practice(C.G[g][2]) else 0.6, osm_id=None))
+                        line=None, length_m=None, method='inferred', confidence=0.8 if says_practice(C.G[g][2]) else 0.6, osm_id=None, doubt=None))
     return out
 
 
@@ -720,7 +785,7 @@ def model():
 
 # ---------------------------------------------------------------- into the app's course file
 def add_holes(course, rows):
-    """Add course['holes'] = [{n, loop?, par?, g, t:[{x,y,z?}] longest first, l:[x,y,...]}] in the file's decimetre frame.
+    """Add course['holes'] = [{n, loop?, par?, g, t:[{x,y,z?}] longest first, l:[x,y,...], m?, d?}] in the file's decimetre frame.
 
     course: a file from mapper.py. rows: that course's rows of holes.parquet. Holes whose green is not in the file are left out.
     """
@@ -745,12 +810,14 @@ def add_holes(course, rows):
             h['par'] = int(r['par'])
         if r['method'] != 'line':
             h['m'] = r['method']
+        if r.get('doubt'):
+            h['d'] = r['doubt']
         h['t'] = []
         for t in r['tees'] if r['tees'] is not None else []:
             x, y = dm(*tr(t['lon'], t['lat']))
             q = {'x': x, 'y': y}
             z = min(((math.hypot(a[0] - x, a[1] - y), v) for a, v in tz), default=(1e9, 0))
-            if z[0] < 60:                                      # same box, centres within 6 m
+            if z[0] < (250 if t['feature_id'] else 60):        # same box (the back tee stands behind its box's centre)
                 q['z'] = z[1]
             h['t'].append(q)
         h['l'] = []
@@ -1034,7 +1101,7 @@ def run(A, out, n=2):
     tee = pa.struct([('feature_id', pa.string()), ('lon', pa.float64()), ('lat', pa.float64()), ('colour', pa.string())])
     sch = pa.schema([('course_id', pa.string()), ('kind', pa.string()), ('loop', pa.string()), ('loop_guessed', pa.bool_()), ('number', pa.int16()), ('par', pa.int8()),
                      ('green_feature_id', pa.string()), ('tees', pa.list_(tee)), ('line', pa.binary()), ('length_m', pa.float32()),
-                     ('method', pa.string()), ('confidence', pa.float32()), ('osm_id', pa.int64())])
+                     ('method', pa.string()), ('confidence', pa.float32()), ('osm_id', pa.int64()), ('doubt', pa.string())])
     rows, bad = [], []
     for k, (cid, r, e) in enumerate(pool(_run, list(A.items()), n), 1):
         rows += r
@@ -1044,7 +1111,23 @@ def run(A, out, n=2):
             print(k, len(A), round(time.time() - t0), 's', flush=True)
     rows.sort(key=lambda r: (r['course_id'], r['kind'], r['loop'] or '', r['number'] or 99))
     pq.write_table(pa.Table.from_pylist(rows, schema=sch), out)
+    expected_greens(rows, os.path.join(os.path.dirname(os.path.abspath(out)), 'expected_greens.parquet'))
     print(len(rows), 'rows', len(bad), 'courses failed', bad[:5], round(time.time() - t0), 's')
+
+
+def expected_greens(rows, out):
+    """Where a drawn hole line ends and no green is outlined: a place for the photo finder to look.
+    The keeper's undrawn test courses are left out, so the finder is scored there without this help."""
+    import pyarrow as pa, pyarrow.parquet as pq
+    no = set(json.load(open(f'{D}/undrawn40.json'))['course_ids'])
+    e = []
+    for r in rows:
+        if r['kind'] == 'hole' and r['method'] == 'line' and r['green_feature_id'] is None and r['course_id'] not in no:
+            x, y = shapely.from_wkb(r['line']).coords[-1]
+            e.append(dict(course_id=r['course_id'], lon=x, lat=y, loop=r['loop'], n=r['number'], par=r['par'], osm_id=r['osm_id']))
+    pq.write_table(pa.Table.from_pylist(e, schema=pa.schema([('course_id', pa.string()), ('lon', pa.float64()), ('lat', pa.float64()), ('loop', pa.string()),
+                                                              ('n', pa.int16()), ('par', pa.int8()), ('osm_id', pa.int64())])), out)
+    print(len(e), 'greens expected where none is drawn, on', len({x['course_id'] for x in e}), 'courses')
 
 
 if __name__ == '__main__':
