@@ -19,6 +19,7 @@
  *    concurrent edit at the same-or-older base (§11.2) and is never resurrected.
  */
 import type { Round } from '@/db/types'
+import { asRestoredCopy } from './restore'
 
 /** Tombstones are retained 90 days, then GC'd; older cursors force a full resync (§11.3). */
 export const TOMBSTONE_TTL_DAYS = 90
@@ -28,7 +29,7 @@ const MS_PER_DAY = 86_400_000
 export const SYNC_PAGE_LIMIT = 100
 
 /** A round as it travels over the wire — local-only bookkeeping stripped. */
-export type SyncRound = Omit<Round, 'dirty' | 'owner'>
+export type SyncRound = Omit<Round, 'dirty' | 'owner' | 'restored'>
 
 /** The minimal server-owned facts a reconciliation decision needs. */
 export interface Versioned {
@@ -110,6 +111,11 @@ export interface ApplyResult {
   round: Round
   /** Whether this differs from the local record (i.e. a write is needed). */
   changed: boolean
+  /**
+   * A restored round whose id turned out to be deleted on the server, re-made
+   * under a new id so the restore is not undone. The caller stores it too.
+   */
+  revived?: Round
 }
 
 /**
@@ -119,12 +125,20 @@ export interface ApplyResult {
  * already offered to the server). At equal version a tombstone wins over a live
  * local edit; otherwise the local record is kept, preserving any pending edit.
  *
+ * The one exception to a tombstone simply winning: a round just restored from a
+ * backup is also kept as a copy under a new id (the deleted id stays deleted).
+ *
  * A remote-won record is stamped `owner = accountId` (so the logout rule §11.5
  * can later clear it) and `dirty = 0` (it now matches the server).
  */
 export function applyPull(local: Round | null, remote: SyncRound, accountId: string): ApplyResult {
   const applied = (): Round => ({ ...(remote as Round), owner: accountId, dirty: 0 })
   if (!local) return { round: applied(), changed: true }
+
+  if (local.restored && !local.deletedAt && isTombstone(remote)) {
+    const revived = { ...asRestoredCopy(local), owner: accountId }
+    return { round: applied(), changed: true, revived }
+  }
 
   const lv = versionOf(local)
   const rv = versionOf(remote)
@@ -180,6 +194,8 @@ export function reconcilePushAck(
     version: ack.version,
     serverUpdatedAt: ack.serverUpdatedAt,
   }
+  // The server holds it now, so any later delete is a deliberate one.
+  delete next.restored
   if (unchanged) next.dirty = 0
   return next
 }
@@ -202,6 +218,7 @@ export function toSyncPayload(round: Round): SyncRound {
   const copy: Partial<Round> = { ...round }
   delete copy.dirty
   delete copy.owner
+  delete copy.restored
   return copy as SyncRound
 }
 

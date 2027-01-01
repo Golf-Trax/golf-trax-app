@@ -466,3 +466,15 @@ devices → higher server `version` wins; delete on A propagates to B; delete-vs
 edit → delete wins (§11.2); first-login merge with overlapping UUIDs →
 collision-free; stale-cursor (> TTL) → full resync (§11.3); lost-ack retry →
 idempotent (§11.4, §11.9); compare-and-clear preserves a mid-flight edit.
+
+### 11.13 Restoring a backup
+
+Rules live in `domain/restore.ts`. A restore brings back what is missing, never
+replaces data with an older copy (by `updatedAt`), never puts a draft over a
+saved round, and never deletes. The device keeps its `owner` and base `version`.
+
+Delete still wins: a deleted id is never made live again. A deleted round is
+restored as a copy under a new id (`{id}~1`, then `~2`, …). If the delete is
+only discovered at the next sync, the client makes that copy then, using the
+local-only `restored` marker, which clears once the server accepts the round.
+Importing rewinds the pull cursor to 0 so the next sync re-reads server state.

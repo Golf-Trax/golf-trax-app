@@ -1,14 +1,17 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '@/db/db'
 import { countRounds } from '@/db/roundsRepo'
-import { exportBackup, importBackup } from '@/db/backup'
+import { exportBackup, importBackup, type ImportResult } from '@/db/backup'
 import {
   BackupError,
   backupFilename,
   parseBackup,
   type BackupData,
 } from '@/domain/backup'
+import { getStorageProtection, type StorageProtection } from '@/pwa/persistentStorage'
+import { useActiveRound } from '@/store/activeRound'
+import { triggerSync } from '@/sync/controller'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { DownloadIcon, SpinnerIcon, UploadIcon } from '@/components/icons'
 import { AccountSection } from './AccountSection'
@@ -26,6 +29,28 @@ type Status =
   | { kind: 'error'; message: string }
   | { kind: 'success'; message: string }
 
+const PROTECTION_TEXT: Record<StorageProtection, string> = {
+  protected:
+    'This browser has agreed not to clear GolfTrax data on its own. Clearing site data or losing the device still erases it, so keep a backup.',
+  unprotected:
+    'This browser has not promised to keep GolfTrax data and may clear it, for example when storage runs low. Keep a backup.',
+  unsupported: 'This browser can’t promise to keep GolfTrax data. Keep a backup.',
+}
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
+
+/** Says what an import did, including what it deliberately left alone. */
+function importSummary(r: ImportResult): string {
+  const restored = [plural(r.rounds, 'round')]
+  if (r.courses) restored.push(plural(r.courses, 'course'))
+  const parts = [`Restored ${restored.join(' and ')}.`]
+  if (r.keptNewer) {
+    parts.push(`Kept ${plural(r.keptNewer, 'newer or saved round')} already on this device.`)
+  }
+  if (r.unchanged) parts.push(`${plural(r.unchanged, 'round')} already up to date.`)
+  return parts.join(' ')
+}
+
 /**
  * Settings — currently the home for local-data backup. Because the MVP stores
  * everything on-device, an export/import pair is the only protection against a
@@ -39,6 +64,18 @@ export function SettingsPage() {
   const [status, setStatus] = useState<Status>({ kind: 'idle' })
   const [pending, setPending] = useState<PendingImport | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const [protection, setProtection] = useState<StorageProtection | null>(null)
+
+  // Re-read when the round count changes: the first round triggers the request.
+  useEffect(() => {
+    let cancelled = false
+    void getStorageProtection().then((state) => {
+      if (!cancelled) setProtection(state)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [roundCount])
 
   async function handleExport() {
     setStatus({ kind: 'working' })
@@ -53,7 +90,7 @@ export function SettingsPage() {
       a.click()
       a.remove()
       URL.revokeObjectURL(url)
-      const total = backup.data.rounds.length
+      const total = backup.data.rounds.filter((r) => !r.deletedAt).length
       setStatus({
         kind: 'success',
         message: `Exported ${total} ${total === 1 ? 'round' : 'rounds'} to a backup file.`,
@@ -90,18 +127,19 @@ export function SettingsPage() {
     setPending(null)
     try {
       const result = await importBackup(data)
-      const parts = [`${result.rounds} ${result.rounds === 1 ? 'round' : 'rounds'}`]
-      if (result.courses) parts.push(`${result.courses} courses`)
+      // A draft held in memory would otherwise auto-save over the restored copy.
+      useActiveRound.getState().clear()
+      triggerSync()
       const skippedTotal = skipped.courses + skipped.rounds
       const suffix = skippedTotal ? ` (${skippedTotal} unreadable record(s) skipped)` : ''
-      setStatus({ kind: 'success', message: `Restored ${parts.join(' and ')}.${suffix}` })
+      setStatus({ kind: 'success', message: `${importSummary(result)}${suffix}` })
     } catch {
       setStatus({ kind: 'error', message: 'Something went wrong importing the backup.' })
     }
   }
 
   const working = status.kind === 'working'
-  const pendingRounds = pending?.data.rounds.length ?? 0
+  const pendingRounds = pending?.data.rounds.filter((r) => !r.deletedAt).length ?? 0
   const pendingCourses = pending?.data.courses.length ?? 0
 
   return (
@@ -176,10 +214,23 @@ export function SettingsPage() {
         </div>
 
         <p className="mt-4 text-xs text-slate-500">
-          Importing merges the backup into this device — matching rounds are updated and new ones are
-          added. Nothing already on this device is deleted.
+          Importing merges the backup into this device. Missing rounds come back, including deleted
+          ones, and a newer copy in the backup updates yours. Newer or saved data on this device is
+          kept, and nothing is deleted.
         </p>
       </section>
+
+      {protection && (
+        <section
+          aria-labelledby="storage-heading"
+          className="mt-4 rounded-2xl border border-slate-200 p-4"
+        >
+          <h2 id="storage-heading" className="text-base font-semibold text-slate-900">
+            Storage
+          </h2>
+          <p className="mt-1 text-sm text-slate-500">{PROTECTION_TEXT[protection]}</p>
+        </section>
+      )}
 
       <AccountSection />
 
@@ -192,7 +243,7 @@ export function SettingsPage() {
             pendingRounds === 1 ? '' : 's'
           } and ${pendingCourses} course${
             pendingCourses === 1 ? '' : 's'
-          }. They'll be merged into this device.`}
+          }. Missing ones will be added; nothing newer on this device will be replaced.`}
           confirmLabel="Import"
           onConfirm={handleConfirmImport}
           onCancel={() => setPending(null)}
