@@ -149,6 +149,15 @@ jobs:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/ios-project
 
+      # Before the watch is on: compiling beside it has frozen the whole machine.
+      - name: Build the tests
+        timeout-minutes: 15
+        run: |
+          mkdir -p ios/build
+          xcodebuild build-for-testing -project ios/App/App.xcodeproj -scheme GolfTraxWatch \
+            -destination "platform=watchOS Simulator,id=$WATCH_SMALL" \
+            -derivedDataPath "$DERIVED" CODE_SIGNING_ALLOWED=NO -quiet
+
       # Xcode starts it too, but doesn't wait: the watch then refuses the tests as "Busy".
       - name: Start the watch
         timeout-minutes: 12
@@ -161,24 +170,23 @@ jobs:
       # Into a file, not a pipe: the watch stays on afterwards with a hold on the output, and
       # a pipe would wait for it for ever. For the same reason the step has its own stop.
       - name: Touch the watch app
-        timeout-minutes: 20
+        timeout-minutes: 15
         shell: bash
         run: |
-          mkdir -p ios/build
           log=ios/build/watch-tests.log
-          xcodebuild test -project ios/App/App.xcodeproj -scheme GolfTraxWatch \
+          xcodebuild test-without-building -project ios/App/App.xcodeproj -scheme GolfTraxWatch \
             -destination "platform=watchOS Simulator,id=$WATCH_SMALL" \
             -derivedDataPath "$DERIVED" -resultBundlePath ios/build/Watch.xcresult \
             -test-timeouts-enabled YES -default-test-execution-time-allowance 180 \
             -maximum-test-execution-time-allowance 180 \
             CODE_SIGNING_ALLOWED=NO > "$log" 2>&1 < /dev/null &
           tests=$!
-          for _ in $(seq 1 90); do
+          for _ in $(seq 1 60); do
             kill -0 $tests 2> /dev/null || break
             sleep 10
           done
           if kill -0 $tests 2> /dev/null; then
-            echo "error: the tests were still running after 15 minutes" >> "$log"
+            echo "error: the tests were still running after 10 minutes" >> "$log"
             kill -9 $tests
           fi
           status=0
