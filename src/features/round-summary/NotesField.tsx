@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { updateRoundNotes } from '@/db/roundsRepo'
+import { getRound } from '@/db/roundsRepo'
+import { saveNotes } from '@/db/unsaved'
 
 interface NotesFieldProps {
   roundId: string
@@ -7,30 +8,29 @@ interface NotesFieldProps {
 }
 
 /**
- * Free-text notes (conditions, playing partners, weather). Auto-saves after a
- * short debounce and on blur. Seeded once from the round; local state owns the
- * value thereafter so typing isn't clobbered by live-query re-renders.
+ * Free-text notes (conditions, playing partners, weather). Every change is saved
+ * as it is typed, so there is nothing left to lose on navigation, refresh or the
+ * app being closed, and an untouched field never writes. Mount with a `key` per
+ * round.
  */
 export function NotesField({ roundId, initialNotes }: NotesFieldProps) {
   const [value, setValue] = useState(initialNotes)
-  const timer = useRef<ReturnType<typeof setTimeout>>()
+  const edits = useRef(0)
 
-  // Persist debounced; flush any pending save on unmount.
+  // The stored notes changed (our own write, a restore, sync, another tab). Read
+  // them afresh, behind our own writes, and adopt them unless the golfer has
+  // typed since, so an old value can never clobber typing.
   useEffect(() => {
-    return () => clearTimeout(timer.current)
-  }, [])
+    const seen = edits.current
+    void getRound(roundId).then((round) => {
+      if (round && edits.current === seen) setValue(round.notes ?? '')
+    })
+  }, [roundId, initialNotes])
 
   function handleChange(next: string) {
+    edits.current += 1
     setValue(next)
-    clearTimeout(timer.current)
-    timer.current = setTimeout(() => {
-      void updateRoundNotes(roundId, next)
-    }, 600)
-  }
-
-  function handleBlur() {
-    clearTimeout(timer.current)
-    void updateRoundNotes(roundId, value)
+    saveNotes(roundId, next, value)
   }
 
   return (
@@ -42,7 +42,6 @@ export function NotesField({ roundId, initialNotes }: NotesFieldProps) {
         id="round-notes"
         value={value}
         onChange={(e) => handleChange(e.target.value)}
-        onBlur={handleBlur}
         rows={3}
         placeholder="Course conditions, playing partners, weather…"
         className="w-full resize-y rounded-xl border border-slate-300 bg-white p-3 text-base shadow-sm outline-none placeholder:text-slate-500 focus:border-fairway-500 focus:ring-2 focus:ring-fairway-500/30"

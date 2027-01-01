@@ -222,3 +222,104 @@ describe('shareTitle', () => {
     )
   })
 })
+
+describe('truthful history', () => {
+  const day = (n: number) => `2026-08-${String(n).padStart(2, '0')}T12:00:00.000Z`
+  const full = (id: string, n: number, scores: (number | undefined)[], over: Partial<Round> = {}) =>
+    round({ id, date: day(n), holes: holes(PAR72, scores), ...over })
+  /** A 9-hole round, `over` strokes over par on each of the first `n` holes. */
+  const nine = (id: string, n: number, strokes: number) =>
+    round({
+      id,
+      date: day(n),
+      roundLength: 'front9',
+      holes: holes(
+        PAR72.slice(0, 9),
+        PAR72.slice(0, 9).map((p, i) => p + (i < strokes ? 1 : 0)),
+      ),
+    })
+  const EVEN = PAR72
+  const text = (r: Round, history: Round[]) => shareHighlight(r, history)?.text ?? null
+
+  it('does not claim "first" when earlier rounds exist, even only partial ones', () => {
+    const partial = [...SCORES_90.slice(0, 12), ...Array(6).fill(undefined)]
+    const cur = full('cur', 10, SCORES_90)
+    expect(text(cur, [cur, full('p', 1, partial)])).toBeNull()
+  })
+
+  it('still calls the earliest round the first when shared after later ones', () => {
+    const cur = full('cur', 1, SCORES_90)
+    expect(text(cur, [full('later', 2, EVEN), cur])).toBe('First round tracked')
+  })
+
+  it('ignores drafts and deleted rounds', () => {
+    const cur = full('cur', 10, SCORES_90)
+    const draft = full('d', 1, EVEN, { status: 'draft' })
+    const deleted = full('x', 2, EVEN, { deletedAt: day(3) })
+    expect(text(cur, [cur, draft, deleted])).toBe('First round tracked')
+  })
+
+  it('does not say "best round yet" once a later round has beaten it', () => {
+    const cur = full('cur', 5, SCORES_82)
+    const history = [full('later', 9, EVEN), cur, full('old', 1, SCORES_90)]
+    expect(shareHighlight(cur, history)?.kind).not.toBe('personal-best')
+  })
+
+  it('does not call the earliest of a length "best" just for beating later ones', () => {
+    const cur = full('cur', 1, SCORES_82)
+    expect(text(cur, [full('later', 9, SCORES_90), cur])).toBe('First round tracked')
+  })
+
+  it('compares 9-hole rounds only with 9-hole rounds, and says so', () => {
+    // +2 over nine would "beat" +5 over eighteen if doubled-up scores were mixed.
+    const cur = nine('cur', 10, 2)
+    const history = [cur, full('long', 2, EVEN), nine('n1', 1, 5)]
+    expect(text(cur, history)).toBe('Your best 9-hole round yet')
+    expect(text(nine('only', 10, 2), [full('long', 2, SCORES_90)])).toBeNull()
+  })
+
+  it('averages only rounds played before this one, in real strokes, rounded down', () => {
+    const cur = nine('cur', 10, 3)
+    // Before: +4 and +5 (avg 4.5, so 1.5 better). The later +9s must not count.
+    const history = [nine('l1', 20, 9), nine('l2', 21, 9), cur, nine('a', 2, 4), nine('b', 1, 5)]
+    history.push(nine('best', 22, 0))
+    expect(text(cur, history)).toBe('1 better than your previous 2-round average')
+  })
+
+  it('sends putts only when every hole has them', () => {
+    // The server re-derives the average over all holes.
+    const putts = [2, 2, 2, ...Array(15).fill(undefined)]
+    const r = round({ holes: holes(PAR72, SCORES_82, { putts }) })
+    expect(buildShareCard(r, [r]).putts).toBeUndefined()
+  })
+})
+
+describe('shareHighlight with copies and rare holes', () => {
+  const day = (d: string) => `2026-${d}T12:00:00.000Z`
+
+  it('does not average a round against copies of itself or count a round twice', () => {
+    const earlier = round({ id: 'a', date: day('07-01'), holes: holes(PAR72, SCORES_90) })
+    const current = round({ id: 'b~1', holes: holes(PAR72, SCORES_82) })
+    const history = [earlier, { ...earlier, id: 'a~1' }, { ...current, id: 'b' }, current]
+    // One earlier round: a best, but no average to speak of.
+    expect(shareHighlight(current, history)?.kind).toBe('personal-best')
+    const worse = round({ id: 'c', date: day('06-01'), holes: holes(PAR72, PAR72) })
+    expect(shareHighlight(current, [...history, worse])?.text).not.toMatch(/3-round|4-round/)
+  })
+
+  it('still calls a first round first when a copy of it exists', () => {
+    const current = round({ id: 'a', holes: holes(PAR72, SCORES_90) })
+    expect(shareHighlight(current, [{ ...current, id: 'a~1' }])?.text).toBe('First round tracked')
+  })
+
+  it.each([
+    [1, 2, 'Made an albatross'],
+    [0, 1, 'Made a hole-in-one'],
+  ])('does not call three under an eagle (hole %i, score %i)', (hole, score, text) => {
+    const scores = [...SCORES_90]
+    scores[hole] = score
+    const current = round({ id: 'cur', holes: holes(PAR72, scores) })
+    const best = round({ id: 'old', date: day('01-01'), holes: holes(PAR72, PAR72) })
+    expect(shareHighlight(current, [best])?.text).toBe(text)
+  })
+})

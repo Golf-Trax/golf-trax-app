@@ -17,6 +17,17 @@ interface NumpadProps {
 export function Numpad({ value, onChange, par, max = 20 }: NumpadProps) {
   const [buffer, setBuffer] = useState<string>(value?.toString() ?? '')
   const [touched, setTouched] = useState(false)
+  const [seenValue, setSeenValue] = useState(value)
+
+  // The score can change underneath us (another tab, sync, restore). Drop the
+  // typed buffer then, so the next press can't build on an out-of-date number.
+  if (value !== seenValue) {
+    setSeenValue(value)
+    if (value !== (Number(buffer) >= 1 ? Number(buffer) : undefined)) {
+      setBuffer(value?.toString() ?? '')
+      setTouched(false)
+    }
+  }
 
   function commit(next: string) {
     setBuffer(next)
@@ -25,7 +36,8 @@ export function Numpad({ value, onChange, par, max = 20 }: NumpadProps) {
   }
 
   function pressDigit(d: number) {
-    const base = touched ? buffer : ''
+    // A lone 0 is not a score, so the next digit replaces it rather than making "07".
+    const base = touched && buffer !== '0' ? buffer : ''
     let next = `${base}${d}`
     // Cap at two digits and at the configured max.
     if (next.length > 2) next = String(d)

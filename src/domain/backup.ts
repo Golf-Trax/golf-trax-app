@@ -67,6 +67,18 @@ export function buildBackup(data: BackupData, exportedAt: string): Backup {
 const ROUND_LENGTHS: RoundLength[] = ['front9', 'back9', '18']
 const ROUND_STATUSES: RoundStatus[] = ['draft', 'complete']
 
+/**
+ * Limits on what a golfer enters, well beyond what the app can produce (numpad
+ * scores 1-20, putt chips 0-5). Kept in lockstep with api/src/validate.js, which
+ * refuses to sync a round outside them.
+ */
+const MAX_SCORE = 99
+const MAX_PUTTS = 20
+
+function isIntInRange(v: unknown, lo: number, hi: number): v is number {
+  return Number.isInteger(v) && (v as number) >= lo && (v as number) <= hi
+}
+
 function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
@@ -91,15 +103,20 @@ function coerceCourseId(v: unknown): string | null {
  */
 /**
  * Sanitize a single hole from imported JSON. The four snapshotted fields
- * (holeNumber, par, handicap, yardage) are required and must be finite numbers;
- * a hole missing any of them is corrupt and rejected (→ its whole round is
- * skipped). Optional fields are coerced: non-finite score/putts and non-boolean
- * fairwayHit/gir are dropped rather than passed through, so a string like
- * `score: "5"` can never reach the scorecard/stats math as NaN.
+ * (holeNumber, par, handicap, yardage) must be finite numbers, or the hole is
+ * corrupt and rejected (→ its whole round is skipped); a missing handicap or
+ * yardage counts as 0. Optional fields are coerced: out-of-range or non-numeric score/putts
+ * and non-boolean fairwayHit/gir are dropped rather than passed through, so a
+ * string like `score: "5"` can never reach the scorecard/stats math as NaN. The
+ * rest of the round is kept.
  */
 function sanitizeHole(h: unknown): HoleEntry | null {
   if (!isObject(h)) return null
-  const { holeNumber, par, handicap, yardage, score, fairwayHit, putts, gir } = h
+  const { holeNumber, par, score, fairwayHit, putts, gir } = h
+  // Some directory courses list no handicap or yardage, so rounds the app saved
+  // on them have none. That is not a reason to refuse the round.
+  const handicap = h.handicap ?? 0
+  const yardage = h.yardage ?? 0
   if (!Number.isFinite(holeNumber)) return null
   if (!Number.isFinite(par)) return null
   if (!Number.isFinite(handicap)) return null
@@ -110,9 +127,9 @@ function sanitizeHole(h: unknown): HoleEntry | null {
     handicap: handicap as number,
     yardage: yardage as number,
   }
-  if (Number.isFinite(score)) clean.score = score as number
+  if (isIntInRange(score, 1, MAX_SCORE)) clean.score = score
   if (typeof fairwayHit === 'boolean') clean.fairwayHit = fairwayHit
-  if (Number.isFinite(putts)) clean.putts = putts as number
+  if (isIntInRange(putts, 0, MAX_PUTTS)) clean.putts = putts
   if (typeof gir === 'boolean') clean.gir = gir
   return clean
 }
@@ -164,6 +181,13 @@ function validateRound(v: unknown): Round | null {
   }
   // Derived totals are recomputed on save, but imports bulkPut as-is — drop
   // non-numeric totals so corrupt values can't reach history display.
+  // A total that included a dropped score would no longer match the card.
+  const droppedScore = holes.some(
+    (h, i) => Number.isFinite((h as HoleEntry).score) && cleanHoles[i].score === undefined,
+  )
+  if (droppedScore && Number.isFinite(round.totalScore)) {
+    round.totalScore = cleanHoles.reduce((sum, h) => sum + (h.score ?? 0), 0)
+  }
   if (!Number.isFinite(round.totalScore)) delete round.totalScore
   if (!Number.isFinite(round.totalPar)) delete round.totalPar
 
@@ -178,6 +202,8 @@ function validateRound(v: unknown): Round | null {
   else delete round.version
   if (typeof v.serverUpdatedAt === 'string') round.serverUpdatedAt = v.serverUpdatedAt
   else delete round.serverUpdatedAt
+  if (v.refused === 1) round.refused = 1
+  else delete round.refused
   return round
 }
 

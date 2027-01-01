@@ -30,6 +30,7 @@ export type ApiErrorKind =
   | 'unauthorized' // 401 — bad/expired key
   | 'not-found' // 404
   | 'rate-limited' // 429
+  | 'daily-limit' // 429 from our proxy: a lookup allowance is used up
   | 'network' // fetch threw (offline / DNS / CORS)
   | 'server' // 5xx (incl. proxy missing its server-side key)
   | 'unknown'
@@ -64,12 +65,27 @@ async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
     throw new ApiError('network', `Could not reach ${SERVICE}. Check your connection and try again.`)
   }
 
-  if (!res.ok) throw errorForStatus(res.status)
+  if (!res.ok) {
+    if (res.status === 429 && (await hasProxyLimitReason(res))) {
+      throw new ApiError('daily-limit', 'Course search has reached its limit.', res.status)
+    }
+    throw errorForStatus(res.status)
+  }
 
   try {
     return (await res.json()) as T
   } catch {
     throw new ApiError('unknown', `${SERVICE} returned an unexpected response.`)
+  }
+}
+
+/** Did our proxy (api/src/course-lookup.js) say an allowance is used up? */
+async function hasProxyLimitReason(res: Response): Promise<boolean> {
+  try {
+    const { reason } = (await res.json()) as { reason?: unknown }
+    return reason === 'daily-limit' || reason === 'ip-limit' || reason === 'supplier-limit'
+  } catch {
+    return false
   }
 }
 
