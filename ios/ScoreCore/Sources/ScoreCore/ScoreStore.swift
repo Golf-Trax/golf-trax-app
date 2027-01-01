@@ -1,0 +1,344 @@
+import Foundation
+
+/// A round the watch holds. `seed` is nil only if the journal line that carried it was
+/// damaged: the scores are kept, and come back when the phone next sends the round.
+public struct HeldRound: Equatable, Sendable {
+    public var id: String
+    public var seed: RoundSeed?
+    public var ops: [ScoreOp]
+    /// The phone's latest message held every op here.
+    public var isOnPhone = false
+}
+
+public enum StoreError: Error, Equatable, CustomStringConvertible {
+    case notAMessage
+    case unknownRound
+    case unknownHole
+    case invalidValue
+
+    public var description: String {
+        switch self {
+        case .notAMessage: return "not a phone message"
+        case .unknownRound: return "unknown round"
+        case .unknownHole: return "unknown hole"
+        case .invalidValue: return "invalid value"
+        }
+    }
+}
+
+/// One journal line: everything that changes together. Also used in memory, so what is
+/// loaded after a crash goes through the same code as what was applied before it.
+struct StoreRecord {
+    enum Active {
+        case unchanged
+        case set(String, sentAt: Double)
+    }
+
+    var device: String?
+    var drop: [String] = []
+    var rounds: [LinkRound] = []
+    var ops: [ScoreOp] = []
+    var onPhone: [String] = []
+    var active = Active.unchanged
+
+    var isEmpty: Bool {
+        if case .set = active { return false }
+        return device == nil && drop.isEmpty && rounds.isEmpty && ops.isEmpty && onPhone.isEmpty
+    }
+
+    var json: JSON {
+        var members: [String: JSON] = [:]
+        if let device { members["device"] = .string(device) }
+        if !drop.isEmpty { members["drop"] = .array(drop.map { JSON.string($0) }) }
+        if !rounds.isEmpty { members["rounds"] = .array(rounds.map { $0.json }) }
+        if !ops.isEmpty { members["ops"] = .array(ops.map { $0.json }) }
+        if !onPhone.isEmpty { members["onPhone"] = .array(onPhone.map { JSON.string($0) }) }
+        if case .set(let id, let sentAt) = active {
+            members["active"] = .string(id)
+            members["activeAt"] = JSON(number: sentAt)
+        }
+        return .object(members)
+    }
+
+    init() {}
+
+    init?(json: JSON) {
+        guard json.objectValue != nil else { return nil }
+        if let id = json["device"]?.stringValue, isDeviceId(id) { device = id }
+        drop = (json["drop"]?.arrayValue ?? []).compactMap { $0.stringValue }
+        rounds = (json["rounds"]?.arrayValue ?? []).compactMap(parseLinkRound)
+        ops = (json["ops"]?.arrayValue ?? []).compactMap { item in
+            // Checked against the seed's own holes once the seed is known.
+            guard let round = item["round"]?.stringValue else { return nil }
+            return parseOp(item, round: round, holeNumbers: Array(1...18))
+        }
+        onPhone = (json["onPhone"]?.arrayValue ?? []).compactMap { $0.stringValue }
+        if let id = json["active"]?.stringValue {
+            active = .set(id, sentAt: json["activeAt"]?.numberValue ?? 0)
+        }
+    }
+}
+
+struct StoreState {
+    var device: String?
+    var rounds: [HeldRound] = []
+    var active: String?
+    var activeAt = -Double.infinity
+
+    func index(of id: String) -> Int? {
+        rounds.firstIndex { sameText($0.id, id) }
+    }
+
+    /// The round to show: the last one the phone said is being played, finished or not,
+    /// so a finished card stays up until another round is started; else the newest.
+    var current: HeldRound? {
+        if let active, let position = index(of: active), rounds[position].seed != nil {
+            return rounds[position]
+        }
+        return rounds.filter { $0.seed != nil }.max {
+            textPrecedes($0.seed?.date ?? "", $1.seed?.date ?? "")
+        }
+    }
+
+    mutating func apply(_ record: StoreRecord) {
+        if let id = record.device { device = id }
+        for id in record.drop {
+            rounds.removeAll { sameText($0.id, id) }
+        }
+        for incoming in record.rounds {
+            if let index = index(of: incoming.seed.id) {
+                if rounds[index].seed == nil {
+                    rounds[index].seed = incoming.seed
+                    let numbers = incoming.seed.holeNumbers
+                    rounds[index].ops.removeAll { $0.field != .done && !numbers.contains($0.hole) }
+                }
+                rounds[index].ops = mergeOps(rounds[index].ops, incoming.ops)
+            } else {
+                rounds.append(HeldRound(id: incoming.seed.id, seed: incoming.seed,
+                                        ops: mergeOps([], incoming.ops)))
+            }
+        }
+        for op in record.ops {
+            if let index = index(of: op.round) {
+                rounds[index].ops = mergeOps(rounds[index].ops, [op])
+                rounds[index].isOnPhone = false
+            } else {
+                rounds.append(HeldRound(id: op.round, seed: nil, ops: [op]))
+            }
+        }
+        for id in record.onPhone {
+            if let index = index(of: id) { rounds[index].isOnPhone = true }
+        }
+        if case .set(let id, let sentAt) = record.active {
+            active = id
+            activeAt = sentAt
+        }
+    }
+}
+
+/// The watch's scores. Every change is on storage before the call that made it returns.
+/// Not thread-safe: the app uses it on the main thread only.
+public final class ScoreStore {
+    private let journal: Journal
+    private let newerMessage: URL
+    private let newId: () -> String
+    private var state: StoreState
+    private var compactAbove = ScoreStore.smallestCompaction
+    private static let smallestCompaction = 131_072
+
+    public let device: String
+
+    public init(directory: URL, newId: @escaping () -> String = ScoreStore.randomId) throws {
+        self.newId = newId
+        newerMessage = directory.appendingPathComponent("newer-message.json")
+        try DurableFile.createDirectory(directory)
+        let journal = try Journal(url: directory.appendingPathComponent("scores.journal"))
+        var loaded = StoreState()
+        for payload in journal.loaded {
+            if let json = JSON(parsing: payload), let record = StoreRecord(json: json) {
+                loaded.apply(record)
+            }
+        }
+        journal.forgetLoaded()
+
+        if let known = loaded.device {
+            device = known
+        } else {
+            let minted = ScoreStore.randomDevice()
+            var record = StoreRecord()
+            record.device = minted
+            try journal.append(record.json.text)
+            loaded.apply(record)
+            device = minted
+        }
+        self.journal = journal
+        state = loaded
+        readKeptMessage()
+    }
+
+    // MARK: Reading
+
+    public var rounds: [HeldRound] { state.rounds }
+
+    /// The last round the phone said is being played.
+    public var active: String? { state.active }
+
+    public func round(_ id: String) -> HeldRound? {
+        state.index(of: id).map { state.rounds[$0] }
+    }
+
+    public func card(_ id: String) -> Card? {
+        guard let held = round(id), let seed = held.seed else { return nil }
+        return Card(seed: seed, ops: held.ops)
+    }
+
+    /// The round to show, or nil when there is none.
+    public var current: HeldRound? { state.current }
+
+    /// Everything held, as the one message the phone needs.
+    public func publish(now: Int64) -> String {
+        let rounds = state.rounds.compactMap { held in
+            held.seed.map { LinkRound(seed: $0, ops: held.ops) }
+        }
+        return WatchMessage(device: device, sentAt: Double(now), rounds: rounds).json.text
+    }
+
+    // MARK: Changing
+
+    /// Take in a phone message. Returns whether anything held here changed.
+    @discardableResult
+    public func receive(_ text: String) throws -> Bool {
+        switch parseMessage(text) {
+        case .phone(let message):
+            return try receive(message)
+        case .newer:
+            try DurableFile.replace(newerMessage, with: Array(text.utf8))
+            return false
+        case .watch, .none:
+            throw StoreError.notAMessage
+        }
+    }
+
+    private func receive(_ message: PhoneMessage) throws -> Bool {
+        var record = StoreRecord()
+        for incoming in message.rounds {
+            if let held = round(incoming.seed.id), held.seed != nil {
+                record.ops += freshOps(held.ops, incoming.ops)
+            } else {
+                record.rounds.append(incoming)
+            }
+        }
+        // A large message travels as a file and can arrive after a newer small one.
+        // "None active" changes nothing: the last round stays up until there is another.
+        if let active = message.active, active != state.active, message.sentAt >= state.activeAt {
+            record.active = .set(active, sentAt: message.sentAt)
+        }
+        var next = state
+        next.apply(record)
+        let shown = next.current
+        for held in next.rounds where watchMayDrop(round: held.id, held: held.ops, phone: message) {
+            let isGone = message.gone.contains { sameText($0, held.id) }
+            let wasHeld = round(held.id) != nil
+            if !isGone, wasHeld, let shown, sameText(shown.id, held.id) {
+                // Finished and safely on the phone, but still the card on screen.
+                if !held.isOnPhone { record.onPhone.append(held.id) }
+                continue
+            }
+            record.rounds.removeAll { sameText($0.seed.id, held.id) }
+            record.ops.removeAll { sameText($0.round, held.id) }
+            if wasHeld { record.drop.append(held.id) }
+        }
+        if record.isEmpty { return false }
+        try commit(record)
+        return true
+    }
+
+    /// Record one tap. Returns the ops written (none if the card already showed it).
+    @discardableResult
+    public func enter(round id: String, hole: Int, entry: ScoreEntry, now: Int64) throws -> [ScoreOp] {
+        guard let held = round(id), let seed = held.seed else { throw StoreError.unknownRound }
+        guard seed.hole(hole) != nil else { throw StoreError.unknownHole }
+        guard entry.isValid else { throw StoreError.invalidValue }
+        let ops = enterScore(held.ops, round: held.id, hole: hole, entry: entry, context: context(now))
+        return try commit(ops)
+    }
+
+    @discardableResult
+    public func finish(round id: String, now: Int64) throws -> [ScoreOp] {
+        guard let held = round(id), held.seed != nil else { throw StoreError.unknownRound }
+        return try commit(finishRound(held.ops, round: held.id, context: context(now)))
+    }
+
+    private func context(_ now: Int64) -> OpContext {
+        OpContext(device: device, now: now, newId: newId)
+    }
+
+    private func commit(_ ops: [ScoreOp]) throws -> [ScoreOp] {
+        if ops.isEmpty { return [] }
+        var record = StoreRecord()
+        record.ops = ops
+        try commit(record)
+        return ops
+    }
+
+    private func commit(_ record: StoreRecord) throws {
+        try journal.append(record.json.text)
+        state.apply(record)
+        if !record.drop.isEmpty || journal.length > compactAbove {
+            // The change is already safe, so failing to tidy up is not an error.
+            try? compact()
+        }
+    }
+
+    /// Rewrite the journal as just what is held now.
+    func compact() throws {
+        var header = StoreRecord()
+        header.device = device
+        if let active = state.active {
+            header.active = .set(active, sentAt: state.activeAt)
+        }
+        var payloads = [header.json.text]
+        for held in state.rounds {
+            var record = StoreRecord()
+            if held.isOnPhone { record.onPhone = [held.id] }
+            if let seed = held.seed {
+                record.rounds = [LinkRound(seed: seed, ops: held.ops)]
+            } else {
+                record.ops = held.ops
+            }
+            payloads.append(record.json.text)
+        }
+        try journal.compact(to: payloads)
+        compactAbove = max(ScoreStore.smallestCompaction, journal.length * 4)
+    }
+
+    /// An app update may understand a message the previous version had to set aside.
+    private func readKeptMessage() {
+        guard let bytes = try? DurableFile.read(newerMessage) else { return }
+        let text = String(decoding: bytes, as: UTF8.self)
+        if case .newer? = parseMessage(text) { return }
+        do {
+            try receive(text)
+        } catch is StoreError {
+            // Not a message after all; nothing to keep.
+        } catch {
+            return
+        }
+        try? DurableFile.remove(newerMessage)
+    }
+
+    // MARK: Identifiers
+
+    /// 16 random hex digits. Swift's system generator is cryptographically secure.
+    public static func randomId() -> String {
+        paddedHex(UInt64.random(in: .min ... .max), digits: 16)
+    }
+
+    static func randomDevice() -> String {
+        "w-" + paddedHex(UInt64(UInt32.random(in: .min ... .max)), digits: 8)
+    }
+
+    public static func wallClock() -> Int64 {
+        Int64((Date().timeIntervalSince1970 * 1000).rounded())
+    }
+}

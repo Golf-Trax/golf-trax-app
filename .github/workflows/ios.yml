@@ -1,0 +1,105 @@
+name: iOS
+
+on:
+  pull_request:
+    paths:
+      - ios/**
+      - conformance/**
+      - src/**
+      - package.json
+      - capacitor.config.ts
+      - .github/workflows/ios.yml
+  workflow_dispatch:
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  score-core:
+    name: Score core (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Linux too: the package promises it, and the test harness runs its CLI there.
+        os: [xcode-27, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift --version
+      - run: swift test --package-path ios/ScoreCore
+
+  apps:
+    name: iPhone and Watch apps
+    # Capacitor 9 needs Xcode 27, which macos-latest does not have yet.
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      DERIVED: ${{ github.workspace }}/ios/build
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1
+
+      - run: brew install xcodegen
+
+      - name: Build the web app
+        run: npm run build:native
+
+      # Generate first: Capacitor reads the generated project.
+      - name: Generate the Xcode project
+        run: |
+          xcodegen generate --spec ios/project.yml --project ios/App
+          npx cap sync ios
+
+      - name: Create paired simulators
+        shell: bash # with pipefail
+        run: python3 ios/scripts/simulators.py | tee -a "$GITHUB_ENV"
+
+      - name: Build and test the iPhone app, with its watch app inside
+        shell: bash
+        run: |
+          xcodebuild test -project ios/App/App.xcodeproj -scheme App \
+            -destination "platform=iOS Simulator,id=$PHONE" \
+            -derivedDataPath "$DERIVED" -resultBundlePath ios/build/App.xcresult \
+            CODE_SIGNING_ALLOWED=NO | xcbeautify --renderer github-actions
+
+      - name: Screenshots
+        run: ios/scripts/screenshots.sh "$DERIVED/Build/Products" ios/build/screenshots
+
+      - name: Upload screenshots
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-screenshots
+          path: ios/build/screenshots/
+          if-no-files-found: warn
+          retention-days: 14
+
+      # On the smallest watch, where touches are hardest. Raw output: it has the cell sizes.
+      - name: Touch tests on the watch
+        run: |
+          xcodebuild test -project ios/App/App.xcodeproj -scheme GolfTraxWatch \
+            -destination "platform=watchOS Simulator,id=$WATCH_SMALL" \
+            -derivedDataPath "$DERIVED" -resultBundlePath ios/build/Watch.xcresult \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Upload test results
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-test-results
+          path: ios/build/*.xcresult
+          retention-days: 7
