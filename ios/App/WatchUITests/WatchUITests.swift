@@ -62,4 +62,28 @@ final class WatchUITests: XCTestCase {
         app.buttons["Finish round"].tap()
         XCTAssertTrue(app.staticTexts["Pine Ridge"].waitForExistence(timeout: 5))
     }
+
+    /// Ending early asks first, and "Keep playing" leaves the round open.
+    func testFinishingEarlyAsksFirst() {
+        let app = launch("holes")
+        let finish = app.buttons["Finish round"]
+        let first = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH 'Hole 1, par 4'")).firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 20))
+        func askToFinish() {
+            for _ in 0..<15 where !(finish.exists && finish.isHittable) { app.swipeUp() }
+            finish.tap()
+            XCTAssertTrue(app.staticTexts["12 holes have no score"].waitForExistence(timeout: 5))
+        }
+        askToFinish()
+        let picture = XCTAttachment(screenshot: app.screenshot())
+        picture.lifetime = .keepAlways
+        add(picture)
+        app.buttons["Keep playing"].firstMatch.tap()
+        XCTAssertTrue(finish.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Pine Ridge"].exists)
+        askToFinish()
+        app.buttons["Finish anyway"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Pine Ridge"].waitForExistence(timeout: 5))
+    }
 }

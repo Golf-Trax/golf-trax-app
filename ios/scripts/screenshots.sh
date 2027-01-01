@@ -32,7 +32,7 @@ else
   if [ "$device" = small ]; then watch=$WATCH_SMALL; else watch=$WATCH_LARGE; fi
   boot "$watch"
   xcrun simctl install "$watch" "$products/Debug-watchsimulator/GolfTraxWatch.app"
-  for screen in waiting hole par3 saved other holes conflict review confirm finished dimmed; do
+  for screen in waiting hole par3 saved other holes conflict review finished dimmed; do
     xcrun simctl launch --terminate-running-process "$watch" app.golftrax.watchkitapp -GTSample "$screen"
     sleep 5
     shoot "$watch" "watch-$device-$screen"

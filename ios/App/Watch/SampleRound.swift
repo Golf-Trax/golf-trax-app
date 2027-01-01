@@ -5,7 +5,7 @@ import ScoreCore
 /// Screens for screenshots and UI tests: launch with `-GTSample <name>`. Debug builds
 /// only; uses a throwaway store and never talks to a phone.
 enum SampleRound: String, CaseIterable {
-    case waiting, hole, par3, saved, other, holes, conflict, review, confirm, finished, dimmed
+    case waiting, hole, par3, saved, other, holes, conflict, review, finished, dimmed
 
     static let requested: SampleRound? = {
         let arguments = ProcessInfo.processInfo.arguments
@@ -71,7 +71,7 @@ enum SampleRound: String, CaseIterable {
     func arrange(_ model: WatchModel) {
         switch self {
         case .other: model.sheet = .other(7)
-        case .holes, .confirm: model.sheet = .holes
+        case .holes: model.sheet = .holes
         case .conflict: model.sheet = .conflict(5)
         case .saved:
             model.record(ScoreEntry(score: .set(5), putts: .set(2), fairway: .set(1)), hole: 7,

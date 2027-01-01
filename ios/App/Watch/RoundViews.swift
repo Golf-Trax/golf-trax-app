@@ -121,11 +121,6 @@ struct FinishButton: View {
             Button("Finish anyway", role: .destructive) { model.finish() }
             Button("Keep playing", role: .cancel) {}
         }
-        .onAppear {
-            #if DEBUG
-            if SampleRound.requested == .confirm { isConfirming = true }
-            #endif
-        }
     }
 }
 
