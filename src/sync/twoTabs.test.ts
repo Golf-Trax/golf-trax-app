@@ -6,6 +6,7 @@ import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { saveDeletionIntent } from './deletionIntent'
 import { db } from '@/db/db'
+import { deleteRound } from '@/db/roundsRepo'
 import { enterHoleScore } from '@/db/scoreRepo'
 import type { Round } from '@/db/types'
 import { VECTOR_SEED } from '@/domain/scoreVectors'
@@ -215,6 +216,24 @@ describe('a round the server refuses', () => {
       await sync(async () => 't', A)
       await settleOtherAccounts(B, 'b@test.com')
       expect(await held()).toMatchObject({ notes: 'edited' })
+    })
+
+    it('keeps offering a delete that was refused too, and calls it that at sign-out', async () => {
+      await deleteRound(VECTOR_SEED.id)
+      await sync(async () => 't', A)
+      expect(await held()).toMatchObject({ dirty: 0, refused: 1, version: 2 })
+      expect(await checkSignOut(account)).toMatchObject({ unsaved: 0, refused: 0, refusedDeletes: 1 })
+      vi.resetModules()
+      const next = await import('./syncClient')
+      push = ({ rounds }) => ({
+        results: rounds.map((r) => ({ id: r.id, accepted: true, version: 3 })),
+      })
+      await next.prepareMerge(A)
+      await next.sync(async () => 't', A)
+      const after = await held()
+      expect(after).toMatchObject({ dirty: 0, version: 3 })
+      expect(after?.deletedAt).toBeDefined()
+      expect(await checkSignOut(account)).toMatchObject({ refusedDeletes: 0, unsentDeletes: 0 })
     })
 
     it('merges rather than loses its scores when another device saves the round', async () => {

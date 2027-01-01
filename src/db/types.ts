@@ -33,6 +33,11 @@ export interface CachedCourse extends ApiCourse {
    * tee boxes, so we don't re-fetch it on every open. Local-only bookkeeping.
    */
   hydrated?: boolean
+  /**
+   * When each of these accounts last played here (empty if unknown), set aside
+   * while somebody else uses the device. Never shown or exported: `courseHistory.ts`.
+   */
+  heldFor?: Record<string, string>
 }
 
 /**

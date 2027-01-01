@@ -17,11 +17,13 @@ import {
   toSyncPayload,
   SYNC_PAGE_LIMIT,
   TOMBSTONE_TTL_DAYS,
+  versionOf,
   type PushAck,
   type SyncRound,
 } from '@/domain/sync'
 import { authHeaders, saysAccountDeleted } from '@/api/accountApi'
 import { accountReady, forgetSignIn, isSignedIn } from '@/db/accountRepo'
+import { releaseCourses } from '@/db/courseHistory'
 import {
   forgetScores,
   notifyScoresChanged,
@@ -94,7 +96,11 @@ export async function prepareMerge(userId?: string): Promise<void> {
         r.status === 'complete' &&
         !refused.has(r.id) &&
         (r.owner === 'local' ||
-          (userId !== undefined && r.owner === userId && !r.deletedAt && hasUnsaved(r))),
+          (userId !== undefined &&
+            r.owner === userId &&
+            hasUnsaved(r) &&
+            // The deletion of a round the server never had is no news to it.
+            (!r.deletedAt || versionOf(r) > 0))),
     )
     .modify({ dirty: 1 })
 }
@@ -254,6 +260,8 @@ export async function clearAccountRounds(userId?: string): Promise<void> {
       .toArray()
     const ids = owned.map((r) => r.id)
     await db.rounds.bulkDelete(ids)
+    const gone = userId ?? leaving
+    if (gone) await releaseCourses(gone)
     for (const r of owned) await setScoresAside(r.id, r.owner as string)
     await db.syncState.put({ id: 'sync', userId: null, lastPulledTs: 0 })
     await forgetSignIn()
@@ -273,8 +281,14 @@ export function asLocal(round: Round): Round {
   return next
 }
 
-/** Every table a change to stored rounds may touch. */
-export const roundTables = () => [db.rounds, db.syncState, db.scoreOps, db.linkState]
+/** Every table a change to stored rounds may touch, courses for when they were played. */
+export const roundTables = () => [
+  db.rounds,
+  db.syncState,
+  db.scoreOps,
+  db.linkState,
+  db.courses,
+]
 
 /** Delete rounds and their score logs, for good. Call inside a transaction over both. */
 export async function removeRounds(ids: string[]): Promise<void> {

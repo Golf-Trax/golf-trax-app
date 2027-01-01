@@ -6,7 +6,7 @@
  */
 import { accountReady, newRoundOwner } from './accountRepo'
 import { db } from './db'
-import { isShown, isShownTo, viewerId, viewerReady, VIEWER_TABLES } from './visibleRounds'
+import { isAccountOwned, isShown, isShownTo, viewerId, viewerReady, VIEWER_TABLES } from './visibleRounds'
 import type { HoleEntry, Round } from './types'
 import {
   applyOps,
@@ -19,7 +19,7 @@ import {
   type ScoreEntry,
   type ScoreOp,
 } from '@/domain/scoreOps'
-import { applyPull, mergePull, needsMerge, type SyncRound } from '@/domain/sync'
+import { applyPull, hasUnsaved, mergePull, needsMerge, type SyncRound } from '@/domain/sync'
 import {
   GONE_WINDOW_MS,
   LINK_VERSION,
@@ -295,8 +295,11 @@ export async function storePulledRound(
   accountId: string,
   now = Date.now(),
 ): Promise<boolean> {
-  await db.linkState.delete(`cleared:${remote.id}`)
   const local = (await db.rounds.get(remote.id)) ?? null
+  // Two accounts can have a round with one id, from the same backup. Only one fits
+  // here, and the other person's is the only copy of what it holds.
+  if (local && isAccountOwned(local) && local.owner !== accountId && hasUnsaved(local)) return false
+  await db.linkState.delete(`cleared:${remote.id}`)
   if (needsMerge(local, remote) && (await opsOf(remote.id)).length > 0) {
     const held = await loadExplained(remote.id, await opContext(now))
     if (held) {

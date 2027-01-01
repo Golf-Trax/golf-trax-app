@@ -8,7 +8,7 @@ export interface SignOutWarning {
 
 /** What signing out would cost and how to avoid it, or null if it costs nothing. */
 export function signOutWarning(
-  { unsaved, refused, inProgress, erases }: SignOutCheck,
+  { unsaved, refused, inProgress, unsentDeletes, refusedDeletes, erases }: SignOutCheck,
   needsSignIn: boolean,
 ): SignOutWarning | null {
   if (erases) {
@@ -19,7 +19,6 @@ export function signOutWarning(
       confirmLabel: 'Sign out and erase',
     }
   }
-  if (unsaved === 0 && refused === 0 && inProgress === 0) return null
   const parts: string[] = []
   if (inProgress > 0) {
     const one = inProgress === 1
@@ -39,13 +38,30 @@ export function signOutWarning(
       `${refused} finished ${one ? 'round' : 'rounds'} can’t be fully saved to your account, because our server didn’t accept ${one ? 'it' : 'them'}. Signing out deletes what’s missing for good. To keep a copy, use “Export backup” in Settings first.`,
     )
   }
+  const deleted = (n: number) =>
+    `${n} ${n === 1 ? 'round' : 'rounds'} you deleted ${n === 1 ? 'is' : 'are'} still in your account`
+  const comesBack = (n: number) =>
+    `If you sign out now, ${n === 1 ? 'it comes' : 'they come'} back when you sign in again.`
+  if (unsentDeletes > 0) {
+    parts.push(
+      `${deleted(unsentDeletes)}. ${comesBack(unsentDeletes)} To finish deleting ${unsentDeletes === 1 ? 'it' : 'them'}, ${needsSignIn ? 'sign in again' : 'connect to the internet'} first.`,
+    )
+  }
+  if (refusedDeletes > 0) {
+    parts.push(
+      `${deleted(refusedDeletes)}, because our server didn’t accept the deletion. ${comesBack(refusedDeletes)} You could then delete ${refusedDeletes === 1 ? 'it' : 'them'} again.`,
+    )
+  }
+  if (parts.length === 0) return null
   return {
     title:
       unsaved + refused > 0
         ? 'Sign out and lose rounds?'
-        : inProgress === 1
-          ? 'Sign out and lose the round in progress?'
-          : 'Sign out and lose the rounds in progress?',
+        : inProgress === 0
+          ? 'Sign out with a deletion unfinished?'
+          : inProgress === 1
+            ? 'Sign out and lose the round in progress?'
+            : 'Sign out and lose the rounds in progress?',
     message: parts.join(' '),
     confirmLabel: 'Sign out anyway',
   }

@@ -4,11 +4,12 @@
  * `cachedAt`; `lastPlayedDate` is updated separately when a round is played.
  */
 import { db } from './db'
-import type { CachedCourse, Round } from './types'
-import { hiddenRounds, shown } from './visibleRounds'
+import { visibleCourses } from './courseHistory'
+import type { CachedCourse } from './types'
 import type { ApiCourse } from '@/api/types'
 import { getCourseById } from '@/api/golfCourseApi'
 import { hasTeeData } from '@/domain/course'
+import { isDate } from '@/domain/dates'
 import {
   buildManualCourse,
   isManualCourseId,
@@ -51,6 +52,7 @@ export async function cacheCourse(
     ...course,
     hydrated: hydrated || undefined,
     lastPlayedDate: existing?.lastPlayedDate,
+    heldFor: existing?.heldFor,
     cachedAt: now,
   }
   await db.courses.put(record)
@@ -88,31 +90,18 @@ export async function cacheFullCourse(
 }
 
 export async function getCachedCourse(id: string): Promise<CachedCourse | undefined> {
+  // Only a hand-entered course says anything of whoever put it here.
+  if (isManualCourseId(id)) return (await visibleCourses()).find((c) => c.id === id)
   return db.courses.get(id)
 }
 
 /**
  * All cached courses (drives the "near you" proximity ranking), without what would
- * reveal a round waiting here for another account: when it was played, and a
- * hand-entered course nobody else has used.
+ * reveal another account's rounds: when it was played, and a hand-entered course
+ * nobody else has used.
  */
 export async function getAllCachedCourses(): Promise<CachedCourse[]> {
-  const courses = await db.courses.toArray()
-  const hidden = await hiddenRounds()
-  if (hidden.length === 0) return courses
-  const visible = await shown(await db.rounds.filter((r) => !r.deletedAt).toArray())
-  const playedThere = (id: string) => (r: Round) => r.courseId === id
-  const latest = (rounds: Round[]) =>
-    rounds.map((r) => new Date(r.date).toISOString()).sort().at(-1)
-  return courses.flatMap((c) => {
-    const theirs = hidden.filter(playedThere(c.id))
-    if (theirs.length === 0) return [c]
-    const ours = visible.filter(playedThere(c.id))
-    if (isManualCourseId(c.id) && ours.length === 0) return []
-    // Later than any of theirs, it was somebody else's round that set it.
-    if (c.lastPlayedDate && c.lastPlayedDate > (latest(theirs) ?? '')) return [c]
-    return [{ ...c, lastPlayedDate: latest(ours.filter((r) => r.status === 'complete')) }]
-  })
+  return visibleCourses()
 }
 
 /** For the Settings summary. */
@@ -137,6 +126,7 @@ export async function createManualCourse(input: ManualCourseInput): Promise<Cach
 
 /** Mark a course as just-played (drives the recently-played carousel). */
 export async function markCoursePlayed(id: string, when = new Date()): Promise<void> {
+  if (Number.isNaN(when.getTime())) return
   await db.courses.update(id, { lastPlayedDate: when.toISOString() })
 }
 
@@ -147,7 +137,7 @@ export async function markCoursePlayed(id: string, when = new Date()): Promise<v
 export async function getRecentlyPlayed(limit = 10): Promise<CachedCourse[]> {
   const all = await getAllCachedCourses()
   return all
-    .filter((c): c is CachedCourse & { lastPlayedDate: string } => Boolean(c.lastPlayedDate))
+    .filter((c): c is CachedCourse & { lastPlayedDate: string } => isDate(c.lastPlayedDate))
     .sort((a, b) => b.lastPlayedDate.localeCompare(a.lastPlayedDate))
     .slice(0, limit)
 }

@@ -6,6 +6,7 @@ import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ApiCourse } from '@/api/types'
 import { exportBackup, importBackup } from '@/db/backup'
+import { cacheCourse, getAllCachedCourses, getCachedCourse } from '@/db/coursesRepo'
 import { db } from '@/db/db'
 import { createDraftRound, deleteRound, getCompletedRounds, getRound } from '@/db/roundsRepo'
 import { buildPhoneMessage, enterHoleScore, finishScoredRound, receiveWatchMessage } from '@/db/scoreRepo'
@@ -15,6 +16,7 @@ import { VECTOR_SEED } from '@/domain/scoreVectors'
 import { decidePush, type SyncRound } from '@/domain/sync'
 import { roundFromSeed } from '@/domain/watchLink'
 import { deleteAccount, releaseAccountRounds } from './accountDeletion'
+import { saveDeletionIntent } from './deletionIntent'
 import { settleOtherAccounts } from './otherAccounts'
 import { checkSignOut, completeSignOut } from './signOut'
 import { clearAccountRounds, prepareMerge, sync } from './syncClient'
@@ -377,4 +379,116 @@ it('a round started in a tab still showing someone else is the signed-in person�
   expect((await getRound(id))?.id).toBe(id)
   await signIn(A)
   expect(await getRound(id)).toBeUndefined()
+})
+
+describe('courses of somebody whose rounds were cleared for the next person', () => {
+  const MANUAL = 'manual-1'
+  const names = { club_name: 'Home', course_name: 'Home' }
+  const played = '2026-06-01T12:00:00.000Z'
+  const theirs = (id: string, over: Partial<Round> = {}): Round => ({
+    ...roundFromSeed({ ...VECTOR_SEED, id, clubName: 'Home', courseName: 'Home' }, played),
+    date: played,
+    status: 'complete',
+    owner: A,
+    version: 1,
+    dirty: 0,
+    ...over,
+  })
+  const list = async () =>
+    Object.fromEntries((await getAllCachedCourses()).map((c) => [c.id, c.lastPlayedDate]))
+  const handOver = async (to: string) => {
+    await signIn(to)
+    await settleOtherAccounts(to, `${to}@x`)
+  }
+
+  beforeEach(async () => {
+    await db.courses.bulkAdd([
+      { id: 'api', cachedAt: played, lastPlayedDate: played, ...names },
+      { id: MANUAL, cachedAt: played, lastPlayedDate: played, isManual: true, ...names },
+    ] as never)
+    await signIn(A)
+    await settleOtherAccounts(A, `${A}@x`)
+  })
+
+  it.each([
+    ['saved', {}],
+    ['deleted, not yet synced', { dirty: 1, deletedAt: '2026-06-02T00:00:00.000Z' }],
+  ] as const)('are not shown as played; they are there for their owner (%s)', async (_n, over) => {
+    await db.rounds.bulkAdd([
+      theirs('1', { courseId: 'api', ...over }),
+      theirs('2', { courseId: MANUAL, ...over }),
+    ])
+    await handOver(B)
+    expect(await list()).toEqual({ api: undefined })
+    expect(await getCachedCourse(MANUAL)).toBeUndefined()
+    const file = await exportBackup()
+    expect(JSON.stringify(file.data)).not.toMatch(/email\|a|manual-1|heldFor/)
+    await cacheCourse({ id: 'api', ...names } as never)
+    await settleOtherAccounts(B, `${B}@x`) // runs whenever the screen changes
+    await signOut(B)
+    expect(await list()).toEqual({ api: undefined })
+    await handOver(A) // offline: none of the rounds are back yet
+    expect(await list()).toEqual({ api: played, [MANUAL]: played })
+    await handOver(B)
+    expect(await list()).toEqual({ api: undefined })
+  })
+
+  it('keep the next person’s own date, and are listed if they too have played there', async () => {
+    const mine = '2026-05-01T12:00:00.000Z'
+    await db.rounds.bulkAdd([
+      theirs('1', { courseId: 'api' }),
+      theirs('2', { courseId: MANUAL }),
+      theirs('3', { courseId: 'api', owner: 'local', date: mine }),
+      theirs('4', { courseId: MANUAL, owner: 'local', date: mine }),
+    ])
+    await handOver(B)
+    expect(await list()).toEqual({ api: mine, [MANUAL]: mine })
+  })
+
+  it('stay unlisted when the next person has a different course under the same id', async () => {
+    await db.rounds.add(theirs('1', { courseId: MANUAL }))
+    await handOver(B)
+    await db.rounds.add(theirs('2', { courseId: MANUAL, owner: B, clubName: 'Away', courseName: 'Away' }))
+    expect(await list()).not.toHaveProperty(MANUAL)
+  })
+
+  it('go to the account’s replacement, and are as before after an ordinary sign-out', async () => {
+    await db.rounds.add(theirs('1', { courseId: MANUAL }))
+    await handOver(B)
+    await signOut(B)
+    await signIn('email|a2')
+    await settleOtherAccounts('email|a2', `${A}@x`)
+    expect(await list()).toHaveProperty(MANUAL)
+    await handOver(A)
+    await db.rounds.add(theirs('2', { courseId: MANUAL }))
+    await signOut(A)
+    expect(await list()).toHaveProperty(MANUAL)
+  })
+
+  it('do not show if their owner had asked to delete the account and erase', async () => {
+    await db.rounds.add(theirs('1', { courseId: MANUAL }))
+    await saveDeletionIntent(A, 'erase')
+    await handOver(B)
+    expect(await list()).not.toHaveProperty(MANUAL)
+  })
+})
+
+it('a pull for one account never replaces another’s unsaved round of the same id', async () => {
+  await signIn(A)
+  await settleOtherAccounts(A, 'a@x')
+  const id = await play()
+  const local = await db.rounds.get(id)
+  cloud.set(B, new Map([[id, { ...local!, version: 7, notes: 'theirs' } as SyncRound]]))
+  online = true
+  await signIn(B)
+  await syncAs(B)
+  expect(await db.rounds.get(id)).toEqual(local)
+  expect(await getRound(id)).toBeUndefined()
+  // A returns, and their copy is saved. Then B does.
+  await signIn(A)
+  await syncAs(A)
+  expect(inCloud(A)).toEqual([id])
+  await signIn(B)
+  await syncAs(B)
+  expect(await getRound(id)).toMatchObject({ owner: B, version: 7, notes: 'theirs' })
 })

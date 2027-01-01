@@ -9,10 +9,11 @@
  */
 import { requestAccountDeletion } from '@/api/accountApi'
 import { accountReady, forgetSignIn } from '@/db/accountRepo'
+import { holdCourses, releaseCourses } from '@/db/courseHistory'
 import { db } from '@/db/db'
 import { notifyScoresChanged } from '@/db/scoreRepo'
 import type { Round } from '@/db/types'
-import { isAccountOwned } from '@/db/visibleRounds'
+import { isAccountOwned, viewerId } from '@/db/visibleRounds'
 import { hasUnsaved } from '@/domain/sync'
 import { tokenFor } from './accountToken'
 import { allowSync, forgetAccount, stopSync } from './controller'
@@ -232,6 +233,10 @@ async function applyChoice(
     const others = new Set(await db.rounds.filter(isOthers).primaryKeys())
     const rounds = await db.rounds.filter((r) => !isOthers(r)).toArray()
     if (knownDeleted || choice === 'erase') await queueRevocations(others)
+    const viewer = await viewerId()
+    // Found unresolved once somebody else had signed in: not for them to see.
+    if (choice === 'erase' && viewer && viewer !== userId) await holdCourses(userId, true)
+    else await releaseCourses(userId)
     await resetSyncState()
     await forgetSignIn(userId)
     await clearDeletionIntent(userId)
@@ -272,6 +277,7 @@ export async function releaseAccountRounds(userId: string): Promise<number> {
     const clean = owned.filter((r) => !hasUnsaved(r)).map((r) => r.id)
     const dead = await makeLocal(unsynced)
     await removeRounds(clean)
+    await releaseCourses(userId)
     await resetSyncState()
     await forgetSignIn(userId)
     return { kept: unsynced.length - dead.length, removed: [...dead, ...clean] }

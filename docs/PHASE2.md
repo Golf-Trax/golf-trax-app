@@ -427,7 +427,10 @@ unsaved or in progress, wait here. Until their owner signs in they are never sho
 opened, changed, deleted, shared, counted, exported or overwritten by an import, and
 the watch is told nothing of them. Settings says only how many there are. A course
 played only in such a round is not listed as played, and a hand-entered one is not
-listed at all. The next person's sign-out or account deletion, erasing included,
+listed at all. That holds for rounds that were cleared or deleted too: what a course
+says of the earlier person is moved to its `heldFor` field, by account
+(`src/db/courseHistory.ts`), and is back when they sign in, even offline. An
+ordinary sign-out puts it back on the course, as it always was. The next person's sign-out or account deletion, erasing included,
 leaves the waiting rounds and any links to them alone.
 
 The rule is in `src/db/visibleRounds.ts`, and the repositories in `src/db` apply it.
@@ -448,6 +451,19 @@ watch message's check that a round is still stored.
 If the owner deletes their account elsewhere and signs up again, they have a new id.
 The email kept in the `waiting:` row matches them to their rounds, which become
 `'local'`. Rounds of an account that nobody signs in to again wait for good.
+
+Limits:
+
+- Two accounts can have a round with the same id, both restored from one backup. A
+  pull never replaces another account's unsaved round, so the person pulling does not
+  see theirs on this device while that one waits. It is safe in their account. They
+  get it here the next time they sign in after the other has been saved and cleared,
+  since a change of account pulls everything again. An import leaves such rounds and
+  hand-entered courses out, and says how many.
+- Before this rule, an import kept the `owner` written in the file. Such a round,
+  marked as saved to some other account, looks exactly like one of theirs, so it is
+  cleared when the next person's sign-in is settled. The backup file still has it.
+- A hand-entered course nobody has a round on records no owner, so everybody sees it.
 
 Who is signed in is the `account` row in IndexedDB (`src/db/accountRepo.ts`), read in
 the transaction that stores the round, so it is right on an offline cold start.
@@ -477,7 +493,8 @@ told from rounds made before sign-in and stay `'local'`.
 
 Before clearing, sign-out tries to sync (10 s at most). If finished rounds still
 lack an upload, or a round is in progress, it says so and lets the user stay signed
-in. Syncing can't save a round in progress (§11.11); finishing it can.
+in. A deletion the cloud hasn't taken is reported as that: the round comes back. One
+it refused is offered again each session, like a refused edit. Syncing can't save a round in progress (§11.11); finishing it can.
 
 **Why put the field in 2b, not 2c:** the logout *behavior* is 2c, but the *field*
 must exist in the `version(2)` migration or we pay for a second migration later.

@@ -15,6 +15,7 @@ import { DownloadIcon, SpinnerIcon, UploadIcon } from '@/components/icons'
 import { nativePlatform } from '@/native/platform'
 import { AccountSection } from './AccountSection'
 import { saveTextFile } from './saveTextFile'
+import { importMessage } from './importMessage'
 
 /** A staged import awaiting user confirmation (parsed but not yet written). */
 interface PendingImport {
@@ -95,11 +96,8 @@ export function SettingsPage() {
     setPending(null)
     try {
       const result = await importBackup(data)
-      const parts = [`${result.rounds} ${result.rounds === 1 ? 'round' : 'rounds'}`]
-      if (result.courses) parts.push(`${result.courses} courses`)
-      const skippedTotal = skipped.courses + skipped.rounds
-      const suffix = skippedTotal ? ` (${skippedTotal} unreadable record(s) skipped)` : ''
-      setStatus({ kind: 'success', message: `Restored ${parts.join(' and ')}.${suffix}` })
+      const message = importMessage(result, skipped.courses + skipped.rounds)
+      setStatus({ kind: 'success', message })
     } catch {
       setStatus({ kind: 'error', message: 'Something went wrong importing the backup.' })
     }

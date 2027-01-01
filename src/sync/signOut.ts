@@ -4,6 +4,7 @@
  */
 import { db } from '@/db/db'
 import { accountReady, signedInAccount } from '@/db/accountRepo'
+import type { Round } from '@/db/types'
 import { isAccountOwned } from '@/db/visibleRounds'
 import {
   finishDeletionHere,
@@ -23,24 +24,36 @@ export interface SignOutCheck {
   unsaved: number
   /** Finished rounds it won't take, or won't take the latest edit of, which would be lost. No sync can save these. */
   refused: number
+  /** Rounds deleted here that are still in the cloud, and so come back: not sent yet, and not accepted. */
+  unsentDeletes: number
+  refusedDeletes: number
   /** Rounds still being played, which would be lost. Syncing can't save these. */
   inProgress: number
   /** Signing out will erase every round here, as chosen in a deletion whose outcome is unknown. */
   erases: boolean
 }
 
+const NOTHING = { unsaved: 0, refused: 0, inProgress: 0, unsentDeletes: 0, refusedDeletes: 0 }
+
 async function atRisk(userId: string): Promise<Omit<SignOutCheck, 'erases'>> {
   await accountReady()
   const current = await signedInAccount()
   // Somebody else has signed in from another tab: this sign-out clears nothing.
-  if (current && current.userId !== userId) return { unsaved: 0, refused: 0, inProgress: 0 }
+  if (current && current.userId !== userId) return NOTHING
   const rounds = await db.rounds.filter((r) => r.owner === userId && hasUnsaved(r)).toArray()
-  // The deletion of a round the server never had loses nothing.
-  const real = rounds.filter((r) => !r.deletedAt || versionOf(r) > 0)
-  const inProgress = real.filter((r) => r.status === 'draft').length
-  // Only a refusal leaves a finished round with something unsaved unqueued.
-  const refused = real.filter((r) => r.status === 'complete' && r.dirty !== 1).length
-  return { unsaved: real.length - inProgress - refused, refused, inProgress }
+  const live = rounds.filter((r) => !r.deletedAt)
+  const finished = live.filter((r) => r.status === 'complete')
+  // The deletion of a round the server never had changes nothing.
+  const deletes = rounds.filter((r) => r.deletedAt && versionOf(r) > 0)
+  // Only a refusal leaves something unsaved unqueued.
+  const queued = (list: Round[]) => list.filter((r) => r.dirty === 1).length
+  return {
+    unsaved: queued(finished),
+    refused: finished.length - queued(finished),
+    inProgress: live.length - finished.length,
+    unsentDeletes: queued(deletes),
+    refusedDeletes: deletes.length - queued(deletes),
+  }
 }
 
 /** Whether a sync would upload anything, including rounds no account has adopted yet. */
@@ -76,7 +89,7 @@ export async function checkSignOut(account: AccountHandle): Promise<SignOutCheck
     }
   }
   const choice = await unsettled()
-  if (choice) return { unsaved: 0, refused: 0, inProgress: 0, erases: choice === 'erase' }
+  if (choice) return { ...NOTHING, erases: choice === 'erase' }
   return { ...(await atRisk(userId)), erases: false }
 }
 

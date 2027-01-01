@@ -59,9 +59,11 @@ export async function isShown(round: Round): Promise<boolean> {
   return (await shown([round])).length > 0
 }
 
-/** Undeleted rounds waiting here for somebody else. */
-export async function hiddenRounds(): Promise<Round[]> {
-  const owned = await db.rounds.filter((r) => isAccountOwned(r) && !r.deletedAt).toArray()
+/** Rounds waiting here for somebody else; those they have deleted only if asked for. */
+export async function hiddenRounds({ deleted = false } = {}): Promise<Round[]> {
+  const owned = await db.rounds
+    .filter((r) => isAccountOwned(r) && (deleted || !r.deletedAt))
+    .toArray()
   const visible = new Set(await shown(owned))
   return owned.filter((r) => !visible.has(r))
 }

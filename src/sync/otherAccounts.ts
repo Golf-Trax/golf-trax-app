@@ -11,6 +11,7 @@ import {
   saveWaitingEmail,
   waitingEmail,
 } from '@/db/accountRepo'
+import { courseHolders, holdCourses } from '@/db/courseHistory'
 import { db } from '@/db/db'
 import { notifyScoresChanged, setScoresAside } from '@/db/scoreRepo'
 import { isAccountOwned } from '@/db/visibleRounds'
@@ -23,7 +24,8 @@ import { roundTables } from './syncClient'
 export async function settleOtherAccounts(userId: string, email: string | null): Promise<void> {
   const last = await lastAccount()
   const owned = await db.rounds.filter((r) => isAccountOwned(r) && r.owner !== userId).toArray()
-  const others = new Set(owned.map((r) => r.owner as string))
+  const others = new Set([...owned.map((r) => r.owner as string), ...(await courseHolders())])
+  others.delete(userId)
   const asked = await deletionIntentOwner()
   if (asked && asked !== userId) others.add(asked)
 
@@ -38,7 +40,7 @@ export async function settleOtherAccounts(userId: string, email: string | null):
       await releaseAccountRounds(other)
       await forgetWaitingEmail(other)
     } else {
-      await clearSavedRounds(other, theirEmail)
+      await clearSavedRounds(other, theirEmail, last?.userId === other)
     }
   }
   await forgetWaitingEmail(userId)
@@ -49,15 +51,23 @@ export async function settleOtherAccounts(userId: string, email: string | null):
  * Somebody else signed in. Rounds the cloud has are cleared, as on sign-out.
  * Nobody agreed to lose the others, rounds in progress included, so they wait
  * here, still their owner's, never uploaded to this account and never shown to
- * anybody else (`@/db/visibleRounds`), until that person signs in.
+ * anybody else (`@/db/visibleRounds`), until that person signs in. So does what the
+ * courses say of them.
  */
-async function clearSavedRounds(owner: string, email: string | null): Promise<void> {
+async function clearSavedRounds(
+  owner: string,
+  email: string | null,
+  wasLast: boolean,
+): Promise<void> {
   const cleared = await db.transaction('rw', roundTables(), async () => {
+    await holdCourses(owner, wasLast)
     const ids = await db.rounds.filter((r) => r.owner === owner && !hasUnsaved(r)).primaryKeys()
     await db.rounds.bulkDelete(ids)
     for (const id of ids) await setScoresAside(id, owner)
-    const waiting = await db.rounds.filter((r) => r.owner === owner).count()
-    if (waiting > 0 && email) await saveWaitingEmail(owner, email)
+    const waiting =
+      (await db.rounds.filter((r) => r.owner === owner).count()) > 0 ||
+      (await courseHolders()).includes(owner)
+    if (waiting && email) await saveWaitingEmail(owner, email)
     else await forgetWaitingEmail(owner)
     return ids
   })

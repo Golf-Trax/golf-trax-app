@@ -37,6 +37,9 @@ export interface ImportResult {
   courses: number
   rounds: number
   profile: boolean
+  /** Left out, because this device holds that round or course for another account. */
+  keptRounds: number
+  keptCourses: number
 }
 
 /**
@@ -67,18 +70,25 @@ export async function importBackup(data: BackupData): Promise<ImportResult> {
   await accountReady()
   return db.transaction('rw', [...VIEWER_TABLES, db.courses, db.profile], async () => {
     const owner = await newRoundOwner()
-    const waiting = new Set((await hiddenRounds()).map((r) => r.id))
+    const waiting = new Set((await hiddenRounds({ deleted: true })).map((r) => r.id))
+    const stored = new Map((await db.courses.toArray()).map((c) => [c.id, c]))
+    const visible = new Set((await getAllCachedCourses()).map((c) => c.id))
+    const courses = data.courses
+      .filter((c) => !stored.has(c.id) || visible.has(c.id))
+      .map((c) => ({ ...c, heldFor: stored.get(c.id)?.heldFor }))
     const rounds = data.rounds
       .filter((r) => !waiting.has(r.id))
       .map((r) => claim(r, owner))
       .filter((r): r is Round => r !== null)
-    if (data.courses.length) await db.courses.bulkPut(data.courses)
+    if (courses.length) await db.courses.bulkPut(courses)
     if (rounds.length) await db.rounds.bulkPut(rounds)
     if (data.profile) await db.profile.put(data.profile)
     return {
-      courses: data.courses.length,
+      courses: courses.length,
       rounds: rounds.length,
       profile: Boolean(data.profile),
+      keptRounds: data.rounds.filter((r) => waiting.has(r.id)).length,
+      keptCourses: data.courses.length - courses.length,
     }
   })
 }

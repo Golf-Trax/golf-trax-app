@@ -1,6 +1,8 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
+import { isDate } from '@/domain/dates'
+import { NO_DATE } from '@/domain/history'
 import { getRound, getRoundOps, finalizeRound, updateHoleInRound } from '@/db/roundsRepo'
 import { conflictsIn } from '@/domain/scoreOps'
 import { ConflictNotice } from '@/features/round-entry/ConflictNotice'
@@ -94,12 +96,14 @@ export function RoundSummaryPage() {
   const highlight = shareable ? shareHighlight(round, [round]) : null
   const vsParLabel =
     totals.vsPar === 0 ? 'E' : totals.vsPar > 0 ? `+${totals.vsPar}` : `${totals.vsPar}`
-  const playedDate = new Intl.DateTimeFormat(undefined, {
-    weekday: 'short',
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  }).format(new Date(round.date))
+  const playedDate = isDate(round.date)
+    ? new Intl.DateTimeFormat(undefined, {
+        weekday: 'short',
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      }).format(new Date(round.date))
+    : NO_DATE
 
   async function handleSave() {
     if (!round) return

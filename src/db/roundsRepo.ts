@@ -11,6 +11,7 @@ import { markCoursePlayed } from './coursesRepo'
 import type { Gender, HoleEntry, Round, RoundLength } from './types'
 import type { ApiCourse } from '@/api/types'
 import { findTee, formatCourseName } from '@/domain/course'
+import { sortableDate } from '@/domain/dates'
 import { buildHoles, computeTotals } from '@/domain/round'
 import {
   enterHoleScore,
@@ -114,7 +115,7 @@ export async function getDraftRounds(): Promise<Round[]> {
 export async function getCompletedRounds(): Promise<Round[]> {
   const rounds = await db.rounds.where('status').equals('complete').toArray()
   const live = await shown(rounds.filter((r) => !r.deletedAt))
-  return live.sort((a, b) => b.date.localeCompare(a.date))
+  return live.sort((a, b) => sortableDate(b.date).localeCompare(sortableDate(a.date)))
 }
 
 /** Count of live (non-tombstoned) rounds, for the Settings summary. */

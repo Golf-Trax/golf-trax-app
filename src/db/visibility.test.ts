@@ -33,6 +33,7 @@ import type { Round } from './types'
 const A = 'email|a'
 const B = 'email|b'
 const now = new Date().toISOString()
+const NAMES = { club_name: VECTOR_SEED.clubName, course_name: VECTOR_SEED.courseName }
 const round = (id: string, over: Partial<Round> = {}): Round => ({
   ...roundFromSeed({ ...VECTOR_SEED, id }, now),
   date: now,
@@ -54,7 +55,7 @@ describe('with someone else signed in, a waiting round', () => {
   beforeEach(async () => {
     await db.courses.bulkPut([
       { id: 'hers', cachedAt: now, lastPlayedDate: now },
-      { id: '-1', cachedAt: now, lastPlayedDate: now, isManual: true },
+      { id: '-1', cachedAt: now, lastPlayedDate: now, isManual: true, ...NAMES },
       { id: 'both', cachedAt: now, lastPlayedDate: now },
     ] as never)
     await db.rounds.bulkAdd([
@@ -100,7 +101,11 @@ describe('with someone else signed in, a waiting round', () => {
     expect(ids(data.rounds)).toEqual(['b-done', 'nobody'])
     expect(JSON.stringify(data)).not.toContain('"-1"')
     expect(data.courses.find((c) => c.id === 'hers')?.lastPlayedDate).toBeUndefined()
-    await importBackup({ courses: [], rounds: [round('a-done', { owner: B })], profile: null })
+    const theirs = { id: '-1', cachedAt: now, club_name: 'Other' } as never
+    expect(
+      await importBackup({ courses: [theirs], rounds: [round('a-done', { owner: B }), round('new')], profile: null }),
+    ).toMatchObject({ rounds: 1, courses: 0, keptRounds: 1, keptCourses: 1 })
+    expect((await db.courses.get('-1'))?.club_name).toBe(NAMES.club_name)
     expect((await db.rounds.get('a-done'))?.owner).toBe(A)
   })
 
