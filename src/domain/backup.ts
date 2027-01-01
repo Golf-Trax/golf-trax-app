@@ -202,6 +202,8 @@ function validateRound(v: unknown): Round | null {
   else delete round.version
   if (typeof v.serverUpdatedAt === 'string') round.serverUpdatedAt = v.serverUpdatedAt
   else delete round.serverUpdatedAt
+  if (v.refused === 1) round.refused = 1
+  else delete round.refused
   return round
 }
 

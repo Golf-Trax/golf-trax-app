@@ -10,9 +10,13 @@
  * backup is restored), so each edit also records the value it replaced. A replay
  * only changes a value that is still one the edits started from or passed
  * through, and saving a value drops any older stashed edit of it.
+ *
+ * "Save round" is stashed at the tap itself, not on `pagehide`: an app killed
+ * from the switcher may never get that event, and a tap is rare enough to pay
+ * for a synchronous write.
  */
 import { db } from './db'
-import { updateHolesInRound, updateRoundNotes } from './roundsRepo'
+import { finalizeRound, updateHolesInRound, updateRoundNotes } from './roundsRepo'
 import type { HoleEntry } from './types'
 import type { HolePatch } from '@/domain/round'
 
@@ -26,9 +30,22 @@ interface HoleEdit extends HolePatch {
 interface Edits {
   holes?: HoleEdit[]
   notes?: string
-  /** Every value the notes held before reaching `notes`. */
+  /** Values the stored notes may still hold, on the way to `notes`. */
   notesWas?: string[]
+  /** How many note writes this backlog has issued. */
+  writes?: number
+  /** "Save round" was tapped and has not committed yet. */
+  finalize?: boolean
 }
+
+/**
+ * Note values kept besides the committed one. Writes commit in the order typed,
+ * so only the few not yet reported back can be what is stored.
+ */
+const NOTES_HISTORY = 20
+
+const bounded = (was: string[]): string[] =>
+  was.length > NOTES_HISTORY + 1 ? [was[0], ...was.slice(-NOTES_HISTORY)] : was
 
 /** Outstanding edits per round id, hole patches oldest first. */
 const pending = new Map<string, Edits>()
@@ -80,8 +97,16 @@ function unstash(id: string, saved: HoleEdit[], savedNotes: boolean): void {
     delete entry.notes
     delete entry.notesWas
   }
-  if (!entry.holes?.length && entry.notes === undefined) delete stash[id]
+  prune(stash, id)
   writeStash(stash)
+}
+
+/** Forget a round's stash entry once it holds nothing. */
+function prune(stash: Record<string, Edits>, id: string): void {
+  const entry = stash[id]
+  if (entry && !entry.holes?.length && entry.notes === undefined && !entry.finalize) {
+    delete stash[id]
+  }
 }
 
 /**
@@ -107,22 +132,59 @@ export function saveHolePatch(id: string, change: HolePatch, before: Partial<Hol
 
 export function saveNotes(id: string, notes: string, before: string): void {
   const edits = pending.get(id)
-  const notesWas =
-    edits?.notes === undefined ? [before] : [...(edits.notesWas ?? []), edits.notes]
-  pending.set(id, { ...edits, notes, notesWas })
+  const fresh = edits?.notes === undefined
+  const notesWas = fresh ? [before] : bounded([...(edits.notesWas ?? []), edits.notes!])
+  const write = fresh ? 1 : (edits.writes ?? 0) + 1
+  pending.set(id, { ...edits, notes, notesWas, writes: write })
+  /** This write is done with; only the latest one empties the backlog. */
   const drop = () =>
     settle(id, (e) => {
-      if (e.notes !== notes) return
+      if (e.writes !== write) return
       delete e.notes
       delete e.notesWas
+      delete e.writes
     })
   updateRoundNotes(id, notes).then(
     () => {
+      // The row has held `notes`, so nothing typed before it is current any more.
+      const now = pending.get(id)
+      if (now?.writes !== undefined && now.writes > write) {
+        const later = now.writes - write - 1
+        const was = now.notesWas ?? []
+        now.notesWas = [notes, ...was.slice(Math.max(0, was.length - later))]
+      }
       drop()
       unstash(id, [], true)
     },
     (err) => onFailure(id, err, drop),
   )
+}
+
+function setFinalize(id: string, finalize: boolean): void {
+  if (typeof localStorage === 'undefined') return
+  const stash = readStash()
+  stash[id] = { ...stash[id], finalize: finalize || undefined }
+  prune(stash, id)
+  writeStash(stash)
+}
+
+/** Closing or reloading aborts writes; that is not the save failing. */
+let leaving = false
+
+/**
+ * Save a round as complete, so that closing the app before it commits only
+ * delays it to the next start. A failure the golfer is told about is not retried
+ * behind their back.
+ */
+export async function saveRoundFinal(id: string): Promise<void> {
+  setFinalize(id, true)
+  try {
+    await finalizeRound(id)
+  } catch (err) {
+    if (!leaving) setFinalize(id, false)
+    throw err
+  }
+  setFinalize(id, false)
 }
 
 function readStash(): Record<string, Edits> {
@@ -167,7 +229,8 @@ export function stashUnsaved(): void {
     stash[id] = {
       holes: [...(old?.holes ?? []), ...(edits.holes ?? [])],
       notes: edits.notes ?? old?.notes,
-      notesWas,
+      notesWas: [...new Set(notesWas)],
+      finalize: old?.finalize,
     }
   }
   writeStash(stash)
@@ -200,7 +263,7 @@ export async function recoverUnsaved(): Promise<void> {
   if (typeof localStorage === 'undefined') return
   const stashed = Object.entries(readStash())
   if (stashed.length === 0) return
-  for (const [id, { holes, notes, notesWas }] of stashed) {
+  for (const [id, { holes, notes, notesWas, finalize }] of stashed) {
     await db.transaction('rw', db.rounds, async () => {
       const round = await db.rounds.get(id)
       if (!round) return
@@ -211,8 +274,20 @@ export async function recoverUnsaved(): Promise<void> {
         await updateRoundNotes(id, notes)
       }
     })
+    // After the edits, so the saved round includes them.
+    if (finalize) {
+      const round = await db.rounds.get(id)
+      if (round?.status === 'draft' && !round.deletedAt) await finalizeRound(id)
+    }
   }
   localStorage.removeItem(STASH_KEY)
 }
 
-if (typeof window !== 'undefined') window.addEventListener('pagehide', stashUnsaved)
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => {
+    leaving = true
+    stashUnsaved()
+  })
+  // Back from the back/forward cache: failures are real again.
+  window.addEventListener('pageshow', () => (leaving = false))
+}

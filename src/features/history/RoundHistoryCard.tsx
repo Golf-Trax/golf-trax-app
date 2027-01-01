@@ -30,6 +30,9 @@ export function RoundHistoryCard({ round, now }: RoundHistoryCardProps) {
           {/* Ids with `~` are copies kept by a restore or a sync conflict. */}
           {round.id.includes('~') && ' · Kept copy'}
         </p>
+        {round.refused && (
+          <p className="text-xs font-semibold text-amber-800">Not synced · only on this device</p>
+        )}
       </div>
 
       <div className="shrink-0 pr-1 text-right">

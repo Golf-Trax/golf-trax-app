@@ -1,7 +1,8 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { finalizeRound, getCompletedRounds } from '@/db/roundsRepo'
+import { getCompletedRounds } from '@/db/roundsRepo'
+import { saveRoundFinal } from '@/db/unsaved'
 import { useActiveRound } from '@/store/activeRound'
 import { triggerSync } from '@/sync/controller'
 import { trackEvent } from '@/analytics/gtag'
@@ -102,7 +103,7 @@ export function RoundSummaryPage() {
     setSaving(true)
     setSaveError(null)
     try {
-      await finalizeRound(round.id)
+      await saveRoundFinal(round.id)
     } catch (err) {
       // Without this the button stays disabled behind a spinner forever, with
       // no indication anything went wrong.
@@ -174,6 +175,16 @@ export function RoundSummaryPage() {
             : `${totals.holesEntered} of ${totals.holesTotal} holes entered`}
         </p>
       </div>
+
+      {round.refused && (
+        <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+          <p className="font-semibold">This round isn’t synced</p>
+          <p className="mt-1">
+            The server wouldn’t accept it, so it is only saved on this device. Editing it makes
+            GolfTrax try again, and a backup from Settings keeps a copy.
+          </p>
+        </div>
+      )}
 
       {!totals.isComplete && !isComplete && (
         <p className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">

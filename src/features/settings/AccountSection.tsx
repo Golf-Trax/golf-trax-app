@@ -10,7 +10,9 @@
 import { useState } from 'react'
 import { useAuth } from '@/auth/authContext'
 import { useSyncStore, type SyncStatus } from '@/sync/syncStore'
-import { clearForSignOut } from '@/sync/controller'
+import { signOutDevice } from '@/sync/controller'
+import { useLiveQuery } from 'dexie-react-hooks'
+import { db } from '@/db/db'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { SpinnerIcon } from '@/components/icons'
 
@@ -39,12 +41,27 @@ function StatusLine() {
   )
 }
 
+/** "All changes synced" above must not hide the rounds the server refused. */
+function RefusedLine() {
+  const count = useLiveQuery(() =>
+    db.rounds.filter((r) => r.refused === 1 && !r.deletedAt).count(),
+  )
+  if (!count) return null
+  return (
+    <p className="mt-2 text-sm font-semibold text-amber-800">
+      {count === 1 ? '1 round isn’t' : `${count} rounds aren’t`} synced: the server wouldn’t accept{' '}
+      {count === 1 ? 'it' : 'them'}. Look for “Not synced” under Rounds.
+    </p>
+  )
+}
+
 export function AccountSection() {
   const { isConfigured, isLoading, isAuthenticated, userId, email, login, logout, getToken } =
     useAuth()
   const [signingOut, setSigningOut] = useState(false)
   /** Rounds whose changes would be lost by signing out, awaiting a choice. */
   const [unsynced, setUnsynced] = useState(0)
+  const [failed, setFailed] = useState(false)
 
   // Local-only build: no account surface at all.
   if (!isConfigured) return null
@@ -56,14 +73,13 @@ export function AccountSection() {
   async function handleSignOut(discardUnsynced = false) {
     if (!userId) return
     setUnsynced(0)
+    setFailed(false)
     setSigningOut(true)
-    try {
-      const remaining = await clearForSignOut(getToken, userId, { discardUnsynced })
-      if (remaining) setUnsynced(remaining)
-      else logout()
-    } finally {
-      setSigningOut(false)
-    }
+    const outcome = await signOutDevice(getToken, userId, { discardUnsynced })
+    if (outcome.status === 'unsynced') setUnsynced(outcome.rounds)
+    else if (outcome.status === 'failed') setFailed(true)
+    else logout()
+    setSigningOut(false)
   }
 
   return (
@@ -89,6 +105,7 @@ export function AccountSection() {
           </p>
           <div className="mt-3">
             <StatusLine />
+            <RefusedLine />
           </div>
           <button
             type="button"
@@ -98,6 +115,12 @@ export function AccountSection() {
           >
             {signingOut ? 'Signing out…' : 'Sign out'}
           </button>
+          {failed && (
+            <p className="mt-2 text-sm text-red-600" role="alert">
+              Sign-out failed, so you’re still signed in and your rounds are still on this device.
+              Try again.
+            </p>
+          )}
           {unsynced > 0 && (
             <ConfirmDialog
               title="Changes not synced yet"

@@ -5,6 +5,7 @@ import { db } from '@/db/db'
 import type { Round } from '@/db/types'
 import { decidePush, isCursorStale, versionOf } from '@/domain/sync'
 import { sync, prepareMerge, clearAccountRounds, reapTombstones } from './syncClient'
+import { updateHolesInRound } from '@/db/roundsRepo'
 import { setSyncUser } from './syncState'
 import { clearForSignOut, clearSyncContext } from './controller'
 import { useSyncStore } from './syncStore'
@@ -492,6 +493,16 @@ describe('a rejected round is never lost', () => {
     await sync(getToken, USER)
     installFetch(server)
   }
+
+  it('is marked so the golfer can see it, until the server accepts it', async () => {
+    await quarantine()
+    expect((await db.rounds.get('bad'))?.refused).toBe(1)
+    await updateHolesInRound('bad', [{ index: 0, patch: { score: 4 } }])
+    await sync(getToken, USER)
+    expect(server.docs.has('bad')).toBe(true)
+    expect((await db.rounds.get('bad'))?.refused).toBeUndefined()
+    expect(server.docs.get('bad')).not.toHaveProperty('refused')
+  })
 
   it('survives sign-out', async () => {
     await quarantine()

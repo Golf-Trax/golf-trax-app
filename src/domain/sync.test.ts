@@ -6,6 +6,7 @@ import {
   pushableRounds,
   reconcilePushAck,
   toSyncPayload,
+  reconcilePushReject,
   tombstoneTtlSeconds,
   versionOf,
   TOMBSTONE_TTL_DAYS,
@@ -335,5 +336,20 @@ describe('applyPull when the server recreated a round after its tombstone expire
   it('still ignores a copy the server wrote earlier than the local one', () => {
     const local = round({ owner: ACCOUNT, version: 5, serverUpdatedAt: '2027-02-01T00:00:00.000Z' })
     expect(applyPull(local, remote, ACCOUNT).changed).toBe(false)
+  })
+})
+
+describe('a refused round (client only)', () => {
+  const local = { ...({} as Round), id: 'r', updatedAt: 't1', dirty: 1 as const, owner: 'u' }
+
+  it('is marked on refusal and unmarked on acceptance', () => {
+    const refused = reconcilePushReject(local, local)!
+    expect(refused.refused).toBe(1)
+    const ack = { id: 'r', accepted: true, version: 1 }
+    expect(reconcilePushAck(refused, refused, ack, 'u')).not.toHaveProperty('refused')
+  })
+
+  it('never sends the mark to the server', () => {
+    expect(toSyncPayload({ ...local, refused: 1 })).not.toHaveProperty('refused')
   })
 })
