@@ -19,7 +19,7 @@
  *    concurrent edit at the same-or-older base (§11.2) and is never resurrected.
  */
 import type { Round } from '@/db/types'
-import { asRestoredCopy } from './restore'
+import { asRestoredCopy, sameContent } from './restore'
 
 /** Tombstones are retained 90 days, then GC'd; older cursors force a full resync (§11.3). */
 export const TOMBSTONE_TTL_DAYS = 90
@@ -29,7 +29,7 @@ const MS_PER_DAY = 86_400_000
 export const SYNC_PAGE_LIMIT = 100
 
 /** A round as it travels over the wire — local-only bookkeeping stripped. */
-export type SyncRound = Omit<Round, 'dirty' | 'owner' | 'restored'>
+export type SyncRound = Omit<Round, 'dirty' | 'owner' | 'restored' | 'sent'>
 
 /** The minimal server-owned facts a reconciliation decision needs. */
 export interface Versioned {
@@ -112,21 +112,25 @@ export interface ApplyResult {
   /** Whether this differs from the local record (i.e. a write is needed). */
   changed: boolean
   /**
-   * A restored round whose id turned out to be deleted on the server, re-made
-   * under a new id so the restore is not undone. The caller stores it too.
+   * A local edit that would otherwise have been lost, re-made under a new id.
+   * The caller stores it too.
    */
   revived?: Round
 }
 
 /**
  * Reconcile a pulled remote round against the local copy (PHASE2.md §6.1, §11.2).
- * Higher server version wins — even over a dirty local edit, which is the LWW
- * loser and gets discarded (the client pushes before it pulls, so its edit was
- * already offered to the server). At equal version a tombstone wins over a live
- * local edit; otherwise the local record is kept, preserving any pending edit.
+ * Higher server version wins the round's id. At equal version a tombstone wins
+ * over a live local edit; otherwise the local record is kept, preserving any
+ * pending edit.
  *
- * The one exception to a tombstone simply winning: a round just restored from a
- * backup is also kept as a copy under a new id (the deleted id stays deleted).
+ * Winning the id never destroys an edit the server does not have. A local copy
+ * that is unpushed (`dirty`, or a refused round now `owner = 'local'`) and
+ * differs from the remote one is returned as `revived`: a copy under a new id.
+ * That covers both a concurrent edit elsewhere and a delete elsewhere. Three
+ * cases need no copy: the remote copy is our own write whose reply was lost; the
+ * local change is a delete (which is kept); or a restored backup is simply older
+ * than the server's copy.
  *
  * A remote-won record is stamped `owner = accountId` (so the logout rule §11.5
  * can later clear it) and `dirty = 0` (it now matches the server).
@@ -135,20 +139,53 @@ export function applyPull(local: Round | null, remote: SyncRound, accountId: str
   const applied = (): Round => ({ ...(remote as Round), owner: accountId, dirty: 0 })
   if (!local) return { round: applied(), changed: true }
 
+  // A copy belonging to another account stays with that account.
+  const owner = local.owner && local.owner !== 'local' ? local.owner : accountId
+  const copy = (): Round => {
+    const c: Round = { ...asRestoredCopy(local), owner }
+    delete c.restored
+    return c
+  }
+
   if (local.restored && !local.deletedAt && isTombstone(remote)) {
-    const revived = { ...asRestoredCopy(local), owner: accountId }
-    return { round: applied(), changed: true, revived }
+    return { round: applied(), changed: true, revived: { ...asRestoredCopy(local), owner } }
   }
 
   const lv = versionOf(local)
   const rv = versionOf(remote)
-  if (rv > lv) return { round: applied(), changed: true }
   if (rv < lv) return { round: local, changed: false }
-
   // Equal version: delete wins over a live local edit (§11.2), else keep local
   // (identical content, or a pending dirty edit awaiting its next push).
-  if (isTombstone(remote) && !isTombstone(local)) return { round: applied(), changed: true }
-  return { round: local, changed: false }
+  if (rv === lv && !(isTombstone(remote) && !isTombstone(local))) {
+    return { round: local, changed: false }
+  }
+
+  // An unpushed delete is not undone by an edit made elsewhere (§11.2); rebase
+  // it so the next push is accepted.
+  if (isTombstone(local)) {
+    return local.dirty === 1 && !isTombstone(remote)
+      ? { round: { ...local, version: rv }, changed: true }
+      : { round: applied(), changed: true }
+  }
+
+  const unpushed = local.dirty === 1 || local.owner === 'local'
+  if (!unpushed) return { round: applied(), changed: true }
+
+  // Our own earlier write coming back: the local copy is simply newer.
+  if (!isTombstone(remote) && local.sent?.includes(remote.updatedAt)) {
+    return { round: { ...local, version: rv, owner, dirty: 1 }, changed: true }
+  }
+  if (sameContent(local, remote as Round)) return { round: applied(), changed: true }
+
+  // A restored backup older than the server's copy yields to it (§11.13).
+  if (local.restored && remote.updatedAt >= local.updatedAt) {
+    if (remote.notes !== undefined || local.notes === undefined) {
+      return { round: applied(), changed: true }
+    }
+    return { round: { ...applied(), notes: local.notes, dirty: 1 }, changed: true }
+  }
+
+  return { round: applied(), changed: true, revived: copy() }
 }
 
 // --- Client: apply a push ack --------------------------------------------
@@ -196,6 +233,7 @@ export function reconcilePushAck(
   }
   // The server holds it now, so any later delete is a deliberate one.
   delete next.restored
+  delete next.sent
   if (unchanged) next.dirty = 0
   return next
 }
@@ -224,10 +262,18 @@ export function reconcilePushReject(
 /**
  * The rounds a client should push: completed and dirty (PHASE2.md §11.11 —
  * drafts never sync). Tombstones of completed rounds are included (they carry
- * `status: 'complete'`). The caller pages these at {@link SYNC_PAGE_LIMIT}.
+ * `status: 'complete'`). With `accountId`, another account's rounds are left
+ * alone: a session that expired without sign-out leaves them on the device, and
+ * they must not be uploaded into whoever signs in next. The caller pages these
+ * at {@link SYNC_PAGE_LIMIT}.
  */
-export function pushableRounds(rounds: Round[]): Round[] {
-  return rounds.filter((r) => r.dirty === 1 && r.status === 'complete')
+export function pushableRounds(rounds: Round[], accountId?: string): Round[] {
+  return rounds.filter(
+    (r) =>
+      r.dirty === 1 &&
+      r.status === 'complete' &&
+      (!accountId || !r.owner || r.owner === 'local' || r.owner === accountId),
+  )
 }
 
 /** Strip local-only bookkeeping before sending a round to the server (§5.2). */
@@ -238,18 +284,20 @@ export function toSyncPayload(round: Round): SyncRound {
   delete copy.dirty
   delete copy.owner
   delete copy.restored
+  delete copy.sent
   return copy as SyncRound
 }
 
 // --- Cursor / tombstone lifetime (server) --------------------------------
 
 /**
- * Whether a pull cursor is too old to trust a delta and must full-resync
- * (PHASE2.md §11.3). A cursor older than the tombstone TTL may have missed a
+ * Whether a device is too stale to trust a delta and must full-resync
+ * (PHASE2.md §11.3). A device last up to date before the tombstone TTL may have missed a
  * delete that has since been GC'd, so the client would re-push the round as
  * alive; a full resync closes that.
  *
- * @param sinceMs the cursor time, in ms since epoch
+ * @param sinceMs when the device last completed a pull, in ms since epoch — NOT
+ *   the cursor, which is only as recent as the newest round
  * @param nowMs   current time, in ms since epoch
  */
 export function isCursorStale(sinceMs: number, nowMs: number, ttlDays = TOMBSTONE_TTL_DAYS): boolean {

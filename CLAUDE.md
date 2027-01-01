@@ -187,7 +187,7 @@ Two property-side requirements the code can't enforce:
 ### Sync engine (Phase 2) — client/server lockstep
 
 This is the subtle part. The reconciliation rules (last-write-wins by
-server-stamped `version`, delete-wins, tombstones, cursor staleness) exist in
+server-stamped `version`, delete-wins, tombstones, device staleness) exist in
 **two ports that must stay in lockstep**:
 
 - `src/domain/sync.ts` (client, TypeScript)
@@ -208,6 +208,9 @@ Sync invariants worth knowing before touching this area (full spec in
 - `owner` is `'local'` for pre-sign-in rounds; on first push after sign-in they're
   adopted into the account. **Logout clears account-owned rounds but keeps
   `owner === 'local'`** — this is what makes sign-out safe on a shared device.
+  It never silently drops unpushed changes (§11.5).
+- **An unpushed edit is never discarded** by a pull: if it loses, it is kept as a
+  copy under a new id (§11.2).
 - The user id **always** comes from the verified JWT `sub`, never from the request
   body. The server stamps every server-owned field (`version`,
   `serverUpdatedAt`, `serverTs`).

@@ -120,6 +120,43 @@ describe('applyPull — client apply (§6.1, §11.2)', () => {
     expect(applied.dirty).toBe(0)
   })
 
+  it('keeps a losing unpushed edit as a copy under a new id', () => {
+    const local = round({ version: 5, dirty: 1, notes: 'my local edit' })
+    const remote = toSyncPayload(round({ version: 6, notes: 'other device' }))
+    const { revived } = applyPull(local, remote, ACCOUNT)
+    expect(revived?.id).toBe(`${local.id}~1`)
+    expect(revived?.notes).toBe('my local edit')
+    expect(revived?.version).toBeUndefined()
+    expect(revived?.dirty).toBe(1)
+  })
+
+  it('makes no copy when the unpushed edit matches the remote round', () => {
+    const local = round({ version: 5, dirty: 1 })
+    const remote = toSyncPayload(round({ version: 6 }))
+    expect(applyPull(local, remote, ACCOUNT).revived).toBeUndefined()
+  })
+
+  it('rebases onto our own write when its reply was lost', () => {
+    const local = round({
+      version: 5,
+      dirty: 1,
+      notes: 'newer',
+      updatedAt: '2026-07-02T00:00:00.000Z',
+      sent: ['2026-07-01T00:00:00.000Z'],
+    })
+    const remote = toSyncPayload(round({ version: 6, updatedAt: '2026-07-01T00:00:00.000Z' }))
+    const result = applyPull(local, remote, ACCOUNT)
+    expect(result.round).toMatchObject({ notes: 'newer', version: 6, dirty: 1 })
+    expect(result.revived).toBeUndefined()
+  })
+
+  it('keeps an unpushed delete over a concurrent edit (§11.2)', () => {
+    const local = round({ version: 5, dirty: 1, deletedAt: '2026-07-10T00:00:00.000Z' })
+    const remote = toSyncPayload(round({ version: 6, notes: 'edited elsewhere' }))
+    const { round: applied } = applyPull(local, remote, ACCOUNT)
+    expect(applied).toMatchObject({ deletedAt: local.deletedAt, version: 6, dirty: 1 })
+  })
+
   it('a pulled delete propagates to the second device (§11.12)', () => {
     const local = round({ version: 5 })
     const remote = toSyncPayload(round({ version: 6, deletedAt: '2026-07-10T00:00:00.000Z' }))

@@ -6,6 +6,7 @@ import type { Round } from '@/db/types'
 import { decidePush, isCursorStale, versionOf } from '@/domain/sync'
 import { sync, prepareMerge, clearAccountRounds, reapTombstones } from './syncClient'
 import { setSyncUser } from './syncState'
+import { clearForSignOut, clearSyncContext } from './controller'
 import { useSyncStore } from './syncStore'
 import { importBackup } from '@/db/backup'
 import { useActiveRound } from '@/store/activeRound'
@@ -70,8 +71,8 @@ class FakeServer {
     return { results }
   }
 
-  pull(since: number, sinceId: string, limit: number) {
-    if (isCursorStale(since, this.nowMs)) {
+  pull(since: number, sinceId: string, limit: number, syncedAt = 0) {
+    if (isCursorStale(syncedAt, this.nowMs)) {
       return { resync: true, rounds: [], maxTs: 0, maxId: '', hasMore: false }
     }
     // Keyset over the same total `(serverTs, id)` order the real Cosmos query
@@ -113,6 +114,7 @@ function installFetch(srv: FakeServer) {
         Number(url.searchParams.get('since') ?? 0),
         url.searchParams.get('sinceId') ?? '',
         Number(url.searchParams.get('limit') ?? 100),
+        Number(url.searchParams.get('syncedAt') ?? 0),
       )
     } else {
       throw new Error(`unexpected fetch: ${url.pathname}`)
@@ -655,5 +657,208 @@ describe('edits made while sync is running', () => {
     server.push = () => ({ results: [] })
     await sync(getToken, USER)
     expect(await db.rounds.get('r1')).toBeDefined()
+  })
+})
+
+describe('a quiet account is not a stale device (§11.3)', () => {
+  const LONG_AGO = NOW_MS - 200 * 86_400_000
+  const old = (id: string, i = 0) =>
+    server.docs.set(id, { ...round({ id }), version: 1, serverTs: LONG_AGO + i } as StoredDoc)
+  const pulls = () =>
+    (global.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.filter((c) =>
+      String(c[0]).includes('/api/sync/pull'),
+    )
+
+  it('keeps an unpushed edit when nothing has been written for 90+ days', async () => {
+    old('r1')
+    await sync(getToken, USER)
+    await db.rounds.update('r1', { notes: 'new note', dirty: 1 })
+    // The push fails, so the edit exists only here when the pull runs.
+    const real = global.fetch
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes('/api/sync/push')) {
+        return { ok: true, status: 200, json: async () => ({ results: [] }) } as unknown as Response
+      }
+      return real(input, init)
+    }) as unknown as typeof fetch
+    await sync(getToken, USER)
+    expect((await db.rounds.get('r1'))?.notes).toBe('new note')
+    expect((await db.rounds.get('r1'))?.dirty).toBe(1)
+  })
+
+  it('finishes a first pull of more than one page of old rounds', async () => {
+    for (let i = 0; i < 150; i += 1) old(`s${i}`, i)
+    expect(await sync(getToken, USER)).toBe('synced')
+    expect(await db.rounds.count()).toBe(150)
+    expect(pulls()).toHaveLength(2)
+  })
+})
+
+describe('a genuine full resync never destroys unpushed edits (§11.3)', () => {
+  it('keeps dirty rounds and drops only clean ones the server no longer has', async () => {
+    const stale = NOW_MS - 91 * 86_400_000
+    await db.syncState.put({ id: 'sync', userId: USER, lastPulledTs: stale, syncedAt: stale })
+    await db.rounds.bulkAdd([
+      round({ id: 'gone', owner: USER, version: 1, dirty: 0 }),
+      round({ id: 'unpushed', owner: USER, version: 1, dirty: 1, notes: 'keep' }),
+    ])
+    global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      const payload = url.pathname.endsWith('push')
+        ? { results: [] }
+        : server.pull(
+            Number(url.searchParams.get('since')),
+            '',
+            100,
+            Number(url.searchParams.get('syncedAt') ?? 0),
+          )
+      return { ok: true, status: 200, json: async () => payload } as unknown as Response
+    }) as unknown as typeof fetch
+
+    expect(await sync(getToken, USER)).toBe('synced')
+    expect(await db.rounds.get('gone')).toBeUndefined()
+    expect((await db.rounds.get('unpushed'))?.notes).toBe('keep')
+  })
+})
+
+describe('sign-out never silently destroys unpushed data (§11.5)', () => {
+  it('deletes nothing while an account round has unpushed changes', async () => {
+    await db.rounds.bulkAdd([
+      round({ id: 'clean', owner: USER, version: 1, dirty: 0 }),
+      round({ id: 'edited', owner: USER, version: 1, dirty: 1, notes: 'only here' }),
+    ])
+    expect(await clearAccountRounds()).toBe(1)
+    expect((await db.rounds.get('edited'))?.notes).toBe('only here')
+    expect(await db.rounds.get('clean')).toBeDefined()
+  })
+
+  it('discards them once the golfer has chosen to', async () => {
+    await db.rounds.add(round({ id: 'edited', owner: USER, version: 1, dirty: 1 }))
+    expect(await clearAccountRounds({ discardUnsynced: true })).toBe(0)
+    expect(await db.rounds.count()).toBe(0)
+  })
+})
+
+describe('conflicting and re-sent edits lose nothing', () => {
+  const live = async () =>
+    (await db.rounds.toArray()).filter((r) => !r.deletedAt).sort((a, b) => a.id.localeCompare(b.id))
+  const notes = async () => (await live()).map((r) => [r.id, r.notes])
+  const mine = () =>
+    round({ owner: USER, version: 1, dirty: 1, notes: 'mine', updatedAt: '2026-07-02T00:00:00.000Z' })
+  const theirs = () => ({ ...round({ notes: 'theirs' }), version: 2 })
+
+  it('keeps both when another device changed the same round', async () => {
+    server.seed(theirs())
+    await db.rounds.add(mine())
+    await sync(getToken, USER)
+    await sync(getToken, USER)
+    expect(await notes()).toEqual([
+      ['r1', 'theirs'],
+      ['r1~1', 'mine'],
+    ])
+    expect(server.docs.get('r1~1')?.notes).toBe('mine')
+    expect((await db.rounds.get('r1~1'))?.dirty).toBe(0)
+  })
+
+  it('keeps a second conflict beside the first copy', async () => {
+    server.seed({ ...round({ notes: 'earlier copy' }), id: 'r1~1', version: 1 })
+    server.seed(theirs())
+    await db.rounds.add(mine())
+    await sync(getToken, USER)
+    await sync(getToken, USER)
+    expect((await live()).map((r) => r.notes).sort()).toEqual(['earlier copy', 'mine', 'theirs'])
+  })
+
+  it('keeps an unpushed note on a round another device deleted', async () => {
+    server.seed({ ...round(), version: 2, deletedAt: '2026-07-10T00:00:00.000Z' })
+    await db.rounds.add(mine())
+    await sync(getToken, USER)
+    expect(await notes()).toEqual([['r1~1', 'mine']])
+    expect(server.docs.get('r1')?.deletedAt).toBeDefined()
+  })
+
+  it('does not bring back a deleted round that had no unpushed change', async () => {
+    server.seed({ ...round(), version: 2, deletedAt: '2026-07-10T00:00:00.000Z' })
+    await db.rounds.add(round({ owner: USER, version: 1, dirty: 1 }))
+    await sync(getToken, USER)
+    expect(await live()).toEqual([])
+  })
+
+  it('keeps an edit made after a push whose reply was lost, without copying', async () => {
+    await db.rounds.add(round({ notes: 'first' }))
+    const real = global.fetch
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const res = await real(input, init)
+      if (String(input).includes('/api/sync/push')) throw new Error('reply lost')
+      return res
+    }) as unknown as typeof fetch
+    expect(await sync(getToken, USER)).toBe('error')
+    global.fetch = real
+    await db.rounds.update('r1', { notes: 'second', updatedAt: '2026-07-02T00:00:00.000Z' })
+    await sync(getToken, USER)
+    await sync(getToken, USER)
+    expect(await notes()).toEqual([['r1', 'second']])
+    expect(server.docs.get('r1')?.notes).toBe('second')
+  })
+
+  it('does not resurrect a round deleted while the sync was in flight', async () => {
+    server.seed(theirs())
+    await db.rounds.add(mine())
+    const real = global.fetch
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes('/api/sync/pull')) {
+        await db.rounds.update('r1', { deletedAt: '2026-07-10T00:00:00.000Z', dirty: 1 })
+      }
+      return real(input, init)
+    }) as unknown as typeof fetch
+    await sync(getToken, USER)
+    global.fetch = real
+    await sync(getToken, USER)
+    expect(server.docs.get('r1')?.deletedAt).toBeDefined()
+    expect((await db.rounds.get('r1'))?.deletedAt).toBeDefined()
+  })
+
+  it('keeps the only copy of a refused round when the server has an older one', async () => {
+    server.seed(theirs())
+    await db.rounds.add(round({ owner: 'local', version: 1, dirty: 0, notes: 'only copy' }))
+    await sync(getToken, USER)
+    expect((await live()).map((r) => r.notes)).toContain('only copy')
+  })
+
+  it('takes the newer server copy over an old restored backup without duplicating', async () => {
+    server.seed({ ...round({ notes: 'newer', updatedAt: '2026-07-05T00:00:00.000Z' }), version: 3 })
+    await importBackup({ courses: [], profile: null, rounds: [round({ version: 1, owner: USER })] })
+    await sync(getToken, USER)
+    await sync(getToken, USER)
+    expect(await notes()).toEqual([['r1', 'newer']])
+  })
+
+  it('never pushes one account’s unpushed rounds into another', async () => {
+    await db.rounds.add(round({ id: 'alice', owner: 'auth0|alice', version: 1, dirty: 1 }))
+    await sync(getToken, 'auth0|bob')
+    expect(server.docs.has('alice')).toBe(false)
+    expect((await db.rounds.get('alice'))?.owner).toBe('auth0|alice')
+  })
+})
+
+describe('clearing for sign-out', () => {
+  beforeEach(async () => {
+    await db.rounds.add(round({ id: 'r1', owner: USER, version: 1, dirty: 1, notes: 'n' }))
+    server.seed({ ...round(), version: 1 })
+  })
+
+  it('pushes outstanding changes first, then clears', async () => {
+    expect(await clearForSignOut(getToken, USER)).toBe(0)
+    expect(server.docs.get('r1')?.notes).toBe('n')
+    expect(await db.rounds.count()).toBe(0)
+  })
+
+  it('keeps everything when the push fails', async () => {
+    global.fetch = vi.fn(async () => {
+      throw new Error('offline')
+    }) as unknown as typeof fetch
+    expect(await clearForSignOut(getToken, USER)).toBe(1)
+    expect((await db.rounds.get('r1'))?.notes).toBe('n')
+    clearSyncContext() // cancel the resumed background sync
   })
 })

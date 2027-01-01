@@ -33,7 +33,32 @@ export function asRestoredCopy(round: Round): Round {
   delete copy.deletedAt
   delete copy.version
   delete copy.serverUpdatedAt
+  delete copy.sent
   return copy
+}
+
+/** Whether two copies of a round hold the same play data and note. */
+export function sameContent(a: Round, b: Round): boolean {
+  const key = (r: Round) =>
+    JSON.stringify([
+      r.courseId,
+      r.gender,
+      r.teeName,
+      r.roundLength,
+      r.status,
+      r.date,
+      r.holes.map((h) => [
+        h.holeNumber,
+        h.par,
+        h.handicap,
+        h.yardage,
+        h.score ?? null,
+        h.fairwayHit ?? null,
+        h.putts ?? null,
+      ]),
+      r.notes ?? '',
+    ])
+  return key(a) === key(b)
 }
 
 /**
