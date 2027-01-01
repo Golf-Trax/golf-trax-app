@@ -110,6 +110,7 @@ try {
     await enterHoles(page, entered + 1, upTo)
     entered = upTo
     await cutPower()
+    page.close()
     console.log(`Power cut after hole ${upTo}`)
 
     await powerOn()
@@ -132,6 +133,7 @@ try {
   await page.tap('Save round')
   await until('the round to be finished', async () => (await page.storedRound()).status === 'complete')
   screenshot('phone-4-finished')
+  console.log('The round is finished')
   // The vault's own copy is the only one the next step leaves.
   await until('the vault to hold the finished round', () =>
     adb('shell', `run-as ${APP} sh -c 'cat files/vault/*.txt'`).includes('"status":"complete"'),
@@ -155,7 +157,9 @@ try {
     JSON.parse(adb('shell', `run-as ${APP} sh -c 'cat cache/exports/*.json'`)),
   )
   assert.deepEqual(backup.data.rounds.map((r) => r.id), [round.id])
+  console.log('The backup file has the round')
   await leavesAppAndReturns('the share sheet', 'phone-6-share-sheet')
+  console.log('The share sheet opened and closed')
 
   // Importing opens the phone's file picker.
   await page.tap('Import backup')
@@ -173,3 +177,6 @@ try {
 } finally {
   if (emulator) process.kill(-emulator.pid, 'SIGKILL')
 }
+console.log('Everything passed')
+// adb can hold the connections open that the power cuts broke, which would keep Node waiting.
+process.exit(0)

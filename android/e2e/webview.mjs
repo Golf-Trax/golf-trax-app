@@ -57,7 +57,16 @@ export class Page {
   #send(method, params = {}) {
     const id = this.#next++
     return new Promise((resolve, reject) => {
-      this.#waiting.set(id, { resolve, reject })
+      // A page behind another app's screen may not answer at all.
+      const timer = setTimeout(() => {
+        this.#waiting.delete(id)
+        reject(new Error(`The page did not answer ${method}`))
+      }, 20_000)
+      const settle = (how) => (value) => {
+        clearTimeout(timer)
+        how(value)
+      }
+      this.#waiting.set(id, { resolve: settle(resolve), reject: settle(reject) })
       this.#socket.send(JSON.stringify({ id, method, params }))
     })
   }
