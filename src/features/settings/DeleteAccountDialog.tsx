@@ -85,7 +85,7 @@ export function DeleteAccountDialog({
             checked={choice === 'keep'}
             onSelect={() => choose('keep')}
             label="Keep them"
-            detail="They stay here, but no longer have a copy online."
+            detail="They stay here with no copy online. Anyone who uses this device can see them, and the next account to sign in gets them."
           />
           <Choice
             checked={choice === 'erase'}

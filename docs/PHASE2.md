@@ -452,6 +452,15 @@ If the owner deletes their account elsewhere and signs up again, they have a new
 The email kept in the `waiting:` row matches them to their rounds, which become
 `'local'`. Rounds of an account that nobody signs in to again wait for good.
 
+Two consequences, accepted:
+
+- A store app that loses its database also loses the record that somebody signed out.
+  A round that was waiting then shows again, as its owner's latest. Showing a round to
+  whoever holds the phone is better than hiding a golfer's own from them for good.
+- Deleting an account and keeping its rounds here makes them `'local'`. Like any
+  `'local'` round, they are shown to whoever uses the device, and go to the next
+  account that signs in. Erasing is the choice for a shared device.
+
 Limits:
 
 - Two accounts can have a round with the same id, both restored from one backup. A
