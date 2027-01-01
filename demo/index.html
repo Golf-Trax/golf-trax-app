@@ -77,7 +77,10 @@ table{width:100%;border-collapse:collapse}td{padding:12px 16px 12px 0;border-top
 <li><h3>Tell me if you have a registered company</h3><div><p>An LLC or corporation should open both stores as an organization. The company shows as the seller, and Google's rule of 12 testers for 14 days is written for personal accounts only. First get a free D-U-N-S number (up to 5 business days), which both stores ask for.</p><p>With no company, open both as an individual and start finding 12 Android testers now.</p></div><p class="cost">Free</p></li>
 <li><h3>Apple Developer Program</h3><div><p>Enroll at <a href="https://developer.apple.com/programs/enroll/">developer.apple.com/programs/enroll</a>. As an organization you need the exact legal name, a website and an email address on your own domain. People report waits of weeks for organizations.</p></div><p class="cost">$99 a year</p></li>
 <li><h3>Google Play Console</h3><div><p>Register at <a href="https://play.google.com/console/signup">play.google.com/console/signup</a>. Prepaid cards are refused. Checks usually take a few days.</p></div><p class="cost">$25 once</p></li>
-<li><h3>Two Auth0 settings</h3><div><p>A new application of type Native, for signing in inside the app. And a machine-to-machine application allowed only to delete users, so that account deletion can finish. Step-by-step instructions are coming with the code.</p></div><p class="cost">Free</p></li>
+<li><h3>Decide on the name</h3><div><p>The App Store already has a golf app called GolfTrak, and there is a GolfTraxx. Apple may refuse a name that close, and a trademark owner could object. Have the name checked before you register it, or pick a different store name. The website can stay GolfTrax.</p></div><p class="cost">Your call</p></li>
+<li><h3>A publisher name and a public contact email</h3><div><p>Both stores and the privacy page must show who is responsible and how to reach them. The store check stays red until these are filled in. Please also have someone qualified read the privacy page.</p></div><p class="cost">Free</p></li>
+<li><h3>Auth0 and Azure settings</h3><div><p>Auth0 needs a new application of type Native, for signing in inside the app, and a machine-to-machine application allowed only to delete users. Azure needs the matching settings. The steps are in <a href="https://github.com/mglace/golf-trax/blob/claude/festive-euler-d4y93x/docs/PHASE2-SETUP.md">the setup guide</a>.</p><p>Before the code is merged, check that the Cosmos database's default consistency is Session or stronger. If it is weaker, all syncing would stop.</p></div><p class="cost">Free</p></li>
+<li><h3>Permission to use the course data in store apps</h3><div><p>Ask GolfCourseAPI whether your plan covers apps sold or given away in the stores.</p></div><p class="cost">Ask them</p></li>
 <li><h3>An iPhone and Apple Watch for an hour</h3><div><p>Battery use over a real round, and the feel of the watch outdoors, can only be measured on real devices. An Android phone with a Wear OS watch is useful too. This comes last.</p></div><p class="cost">Later</p></li>
 </ul>
 <p class="sub">No paid Mac build service is needed: the code is public, so GitHub's Macs build it free.</p>
@@ -87,15 +90,16 @@ table{width:100%;border-collapse:collapse}td{padding:12px 16px 12px 0;border-top
 <dl class="nums">
 <div><dt>Taps for a full round, was 69</dt><dd>20</dd></div>
 <div><dt>Earlier tests still passing</dt><dd>355 of 355</dd></div>
-<div><dt>Lost scores in the sealed tests</dt><dd>Not run</dd></div>
+<div><dt>Lost scores in the sealed tests</dt><dd>Running</dd></div>
 <div><dt>Battery over four hours</dt><dd>Not yet</dd></div>
 </dl>
 <table><tbody>
 <tr><td>Scoring that survives disagreement</td><td>Working. This page runs it.</td></tr>
 <tr><td>One-tap phone screen</td><td>Working. The website keeps its keypad by default, with a switch. The store apps start on one-tap.</td></tr>
-<tr><td>Account deletion</td><td>Server side built and tested against stand-ins. The button in Settings is being built.</td></tr>
-<tr><td>Apple Watch, Wear OS, iPhone and Android apps</td><td>Being built now. Not yet run on any device.</td></tr>
-<tr><td>Sealed four-hour round tests</td><td>Being written by a separate tester who builds nothing. Only they will score it.</td></tr>
+<tr><td>Account deletion</td><td>Built, including the button in Settings. Tested against stand-ins, not yet against the live services.</td></tr>
+<tr><td>Android and Wear OS apps</td><td>Both build on GitHub. Not yet run on any device.</td></tr>
+<tr><td>iPhone and Apple Watch apps</td><td>Written. The first build is running on GitHub now.</td></tr>
+<tr><td>Sealed four-hour round tests</td><td>Written by a separate tester who builds nothing. The first scoring run is under way.</td></tr>
 <tr><td>Yardage to the green</td><td>Waits for the course maps job.</td></tr>
 </tbody></table>
 </div></section>
