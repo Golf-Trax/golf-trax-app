@@ -16,6 +16,7 @@ xcrun simctl install "$PHONE" "$products/Debug-iphonesimulator/App.app"
 xcrun simctl launch "$PHONE" app.golftrax
 sleep 15
 xcrun simctl io "$PHONE" screenshot "$out/iphone-home.png"
+echo "shot iphone-home at $SECONDS s"
 
 for size in small large; do
   if [ "$size" = small ]; then watch=$WATCH_SMALL; else watch=$WATCH_LARGE; fi
@@ -25,6 +26,7 @@ for size in small large; do
     xcrun simctl launch --terminate-running-process "$watch" app.golftrax.watchkitapp -GTSample "$screen"
     sleep 5
     xcrun simctl io "$watch" screenshot "$out/watch-$size-$screen.png"
+    echo "shot watch-$size-$screen at $SECONDS s"
   done
 done
 sips -g pixelWidth -g pixelHeight "$out"/*.png

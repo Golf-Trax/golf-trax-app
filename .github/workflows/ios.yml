@@ -103,17 +103,36 @@ jobs:
       # On the smallest watch, where touches are hardest. Raw output: it has the cell sizes.
       - name: Touch tests on the watch
         timeout-minutes: 20
+        shell: bash
         run: |
           xcodebuild test -project ios/App/App.xcodeproj -scheme GolfTraxWatch \
             -destination "platform=watchOS Simulator,id=$WATCH_SMALL" \
             -derivedDataPath "$DERIVED" -resultBundlePath ios/build/Watch.xcresult \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee ios/build/watch-tests.log
+
+      # The check then shows what failed, without the full log or the result bundle.
+      - name: Summarise the touch tests
+        if: ${{ !cancelled() }}
+        run: python3 ios/scripts/annotate.py "Watch touch tests" ios/build/watch-tests.log
 
       # Pictures to look at, not a check: a slow simulator must not hide the tests' results.
       - name: Screenshots
         if: ${{ !cancelled() }}
         timeout-minutes: 15
-        run: ios/scripts/screenshots.sh "$DERIVED/Build/Products" ios/build/screenshots
+        shell: bash
+        run: |
+          ios/scripts/screenshots.sh "$DERIVED/Build/Products" ios/build/screenshots 2>&1 |
+            tee ios/build/screenshots.log
+
+      - name: Summarise the screenshots
+        if: ${{ failure() }}
+        run: python3 ios/scripts/annotate.py "Screenshots" ios/build/screenshots.log
+
+      # Left running, they hold up the end of the job for a quarter of an hour.
+      - name: Shut the simulators down
+        if: ${{ always() }}
+        timeout-minutes: 3
+        run: xcrun simctl shutdown all || true
 
       - name: Upload screenshots
         if: ${{ !cancelled() }}
