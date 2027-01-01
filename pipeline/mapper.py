@@ -223,7 +223,10 @@ def run_one(a):
         m = build(c, [(k, i, shapely.from_wkb(g), json.loads(s or '{}')) for k, i, g, s in fs], proj, year)
     except Exception as e:
         m = {'id': c['course_id'], 'held': 'error', 'err': f'{type(e).__name__}: {e}'[:200]}
-    json.dump(m, open(f"{outdir}/{c['course_id']}.json", 'w'), separators=(',', ':'))
+    path = f"{outdir}/{c['course_id']}.json"
+    with open(path + '.part', 'w') as f:
+        json.dump(m, f, separators=(',', ':'))
+    os.replace(path + '.part', path)            # a killed run never leaves half a file
     return m['id'], m.get('held'), len(m.get('greens', [])), sum('d' in g for g in m.get('greens', [])), m.get('err')
 
 
@@ -232,14 +235,17 @@ if __name__ == '__main__':
     outdir, n = sys.argv[1], int(sys.argv[2])
     ids = sys.argv[3:] or None
     os.makedirs(outdir, exist_ok=True)
+    if ids is None:                              # resume: load only what is left, to save memory
+        import pyarrow.parquet as pq
+        done = {f[:-5] for f in os.listdir(outdir)}
+        ids = [i for i in pq.read_table(f'{D}/courses.parquet', columns=['course_id'])['course_id'].to_pylist() if i not in done]
     cs, F, best = load(ids)
-    done = {f[:-5] for f in os.listdir(outdir)} if ids is None else set()
     jobs = [(cs[i], fs, best[i][1], best[i][2], outdir) for i, fs in F.items()
-            if i in best and i not in done and any(f[0] == 'green' for f in fs)]
+            if i in best and any(f[0] == 'green' for f in fs)]
     del F
     t = time.time()
     with mp.get_context('fork').Pool(n, maxtasksperchild=200) as p, open(outdir.rstrip('/') + '.log', 'a') as log:
         for k, r in enumerate(p.imap_unordered(run_one, jobs), 1):
             print(*r, sep='\t', file=log, flush=True)
-            if k % 250 == 0 or k == len(jobs) or ids:
+            if k % 250 == 0 or k == len(jobs):
                 print(k, len(jobs), round(time.time() - t), r, flush=True)
