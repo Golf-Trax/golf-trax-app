@@ -11,7 +11,6 @@
  */
 
 const crypto = require('node:crypto')
-const { CosmosClient } = require('@azure/cosmos')
 
 let client
 let database
@@ -31,7 +30,7 @@ function getDatabase() {
     if (!endpoint || !key) {
       throw new CosmosConfigError('COSMOS_ENDPOINT / COSMOS_KEY app settings are not configured')
     }
-    client = client || new CosmosClient({ endpoint, key })
+    client = client || new (require('@azure/cosmos').CosmosClient)({ endpoint, key })
     database = client.database(databaseId)
   }
   return database
