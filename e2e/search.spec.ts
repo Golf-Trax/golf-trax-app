@@ -25,13 +25,13 @@ test.describe('Course search', () => {
     ).toBeVisible()
   })
 
-  test('does not search for queries shorter than two characters', async ({ page }) => {
+  test('does not search for queries shorter than three characters', async ({ page }) => {
     const queries = await stubSearch(page)
 
-    await page.getByRole('searchbox', { name: 'Search courses' }).fill('a')
+    await page.getByRole('searchbox', { name: 'Search courses' }).fill('ab')
 
     // Give the debounce window time to (not) fire, then assert nothing was sent.
-    await page.waitForTimeout(600)
+    await page.waitForTimeout(1000)
     expect(queries).toHaveLength(0)
     await expect(
       page.getByText('Search for a course by name or city to get started.'),
@@ -115,7 +115,7 @@ test.describe('Course search', () => {
   test('debounces rapid typing into a single request for the final query', async ({ page }) => {
     const queries = await stubSearch(page, { courses: SAMPLE_RESULTS })
 
-    // Type character-by-character faster than the 350ms debounce window.
+    // Type character-by-character faster than the debounce window.
     await page
       .getByRole('searchbox', { name: 'Search courses' })
       .pressSequentially('pebble', { delay: 40 })
@@ -124,7 +124,7 @@ test.describe('Course search', () => {
 
     // The settled query is what's searched, and rapid keystrokes coalesce into
     // far fewer than one-request-per-character. Asserted loosely (not `=== 1`)
-    // because a single inter-keystroke pause over the 350ms debounce on a
+    // because a single inter-keystroke pause over the debounce on a
     // contended runner can legitimately flush an intermediate request — the
     // debounce still worked; it just coalesced into two.
     expect(queries.at(-1)).toBe('pebble')
