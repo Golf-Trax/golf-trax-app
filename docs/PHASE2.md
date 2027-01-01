@@ -214,6 +214,9 @@ concurrent edit (§11.2).
     local round is unchanged since it was pushed; otherwise leave it dirty for
     the next round-trip. Rejected records (stale base version) tell the client to
     pull and re-apply.
+  - A structurally invalid round is reported `invalid` and not stored. The
+    client keeps it, marked `owner = 'local'` and `dirty = 0`, so that sign-out
+    and full resync cannot delete the only copy.
 - `GET /api/sync/pull?since=<serverTs>&sinceId=<id>&limit=100&syncedAt=<ms>`
   - Returns the user's rounds ordered by `(serverTs, id)` with
     `(serverTs, id) > (since, sinceId)` (including tombstones), plus the new
@@ -471,7 +474,7 @@ include tombstones for fidelity, and import must tolerate them.
 ### 11.11 Drafts do not sync
 
 Only `status === 'complete'` rounds are pushed/pulled. Drafts auto-save every
-hole (`updateHoleInRound`), so syncing them would be churny and would surface
+hole (`updateHolesInRound`), so syncing them would be churny and would surface
 half-entered rounds on other devices. Drafts stay device-local until finalized.
 
 ### 11.12 Reconciliation test scenarios (2b acceptance)
