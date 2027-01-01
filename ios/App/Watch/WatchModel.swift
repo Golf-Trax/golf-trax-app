@@ -59,6 +59,9 @@ final class WatchModel: ObservableObject {
 
     private var store: ScoreStore?
     private var isStarted = false
+    /// Messages that could not be stored yet, for example before the first unlock. The OS
+    /// gives a file once only, so they wait here.
+    private var unstored: [String] = []
 
     // MARK: Life cycle
 
@@ -79,10 +82,10 @@ final class WatchModel: ObservableObject {
     }
 
     func becameActive() {
-        if store == nil {
-            openStore()
-            PhoneLink.shared.readLatestAgain()
-        }
+        if store == nil { openStore() }
+        let waiting = unstored
+        unstored = []
+        for text in waiting { receive(text) }
         // Covers a score saved just before the app was stopped. Not done on a background
         // launch: the phone's message caused that, and answering would wake the phone.
         publish()
@@ -112,15 +115,24 @@ final class WatchModel: ObservableObject {
     }
 
     func receive(_ text: String) {
-        guard let store else { return }
+        guard let store else {
+            keep(text)
+            return
+        }
         do {
-            // Answer only news: two devices answering every message never stop.
-            guard try store.receive(text) else { return }
-            refresh()
-            publish()
+            // Answer only when it matters: two devices answering every message never stop.
+            let receipt = try store.accept(text)
+            if receipt.changed { refresh() }
+            if receipt.shouldPublish { publish() }
         } catch {
+            keep(text)
             NSLog("GolfTrax: phone message not stored: %@", "\(error)")
         }
+    }
+
+    private func keep(_ text: String) {
+        // Each holds everything, so the last few are plenty.
+        unstored = Array((unstored + [text]).suffix(4))
     }
 
     // MARK: What to show

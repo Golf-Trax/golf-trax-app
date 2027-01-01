@@ -80,14 +80,21 @@ with tempfile.TemporaryDirectory() as root:
     ops = rounds_of(watch)["r1"]
     expect(len(ops), 18 * 3 + 3)
     expect(watch.ask(cmd="receive", message=message({"r1": ops}, sent_at=3)), OK)
+    # A phone that leaves out a round finished this week has lost it: keep the only copy.
     expect(watch.ask(cmd="receive", message=message({}, sent_at=4)), OK)
+    expect(watch.ask(cmd="receive", message=message({"r2": []}, active="r2", sent_at=5)), OK)
+    expect(watch.ask(cmd="card", round="r1"), card)
+    expect(watch.ask(cmd="receive", message=message({"r1": ops}, sent_at=6)), OK)
+    # After a week it leaves out finished rounds it still has.
+    later = 20000 + 8 * 86_400_000
+    expect(watch.ask(cmd="receive", message=message({}, sent_at=later)), OK)
     watch.kill()
     watch = Watch(store)
     expect(watch.ask(cmd="card", round="r1"), card)
-    expect(watch.ask(cmd="receive", message=message({"r2": []}, active="r2", sent_at=5)), OK)
+    expect(watch.ask(cmd="receive", message=message({"r2": []}, active="r2", sent_at=later + 1)), OK)
     expect(watch.ask(cmd="card", round="r1")["ok"], False)
     expect(rounds_of(watch), {"r2": []})
-    expect(watch.ask(cmd="receive", message=message({}, sent_at=6, gone=["r2"])), OK)
+    expect(watch.ask(cmd="receive", message=message({}, sent_at=later + 2, gone=["r2"])), OK)
     expect(rounds_of(watch), {})
 
     second = subprocess.run([BINARY, "--dir", str(store)], stdin=subprocess.DEVNULL, capture_output=True)

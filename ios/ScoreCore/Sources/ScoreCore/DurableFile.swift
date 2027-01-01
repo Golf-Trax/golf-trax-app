@@ -100,6 +100,12 @@ public enum DurableFile {
         }
     }
 
+    /// A file's text, or nil if it can't be read.
+    public static func text(_ url: URL) -> String? {
+        guard let bytes = try? read(url) else { return nil }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
     /// Replace a file so that a crash leaves either the old contents or the new, whole.
     public static func replace(_ url: URL, with bytes: [UInt8]) throws {
         let temporary = url.appendingPathExtension("tmp")

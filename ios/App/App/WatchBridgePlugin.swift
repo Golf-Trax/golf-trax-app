@@ -30,7 +30,7 @@ final class WatchBridgePlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func pending(_ call: CAPPluginCall) {
         do {
-            let items = try WatchConnection.shared.inbox().pending()
+            let items = try WatchConnection.shared.pending()
             call.resolve(["messages": items.map { ["id": $0.id, "text": $0.text] }])
         } catch {
             call.reject("The watch inbox could not be read: \(error)")

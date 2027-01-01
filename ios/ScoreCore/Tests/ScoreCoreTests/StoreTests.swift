@@ -229,26 +229,85 @@ final class StoreTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(store.round(round)?.isOnPhone, false)
     }
 
-    /// Days later the phone no longer lists a finished round; that alone proves nothing new.
-    func testARoundThePhoneStopsListing() throws {
-        let store = try started()
+    /// A round finished at 2 and then confirmed by the phone.
+    private func confirmed(_ name: String) throws -> ScoreStore {
+        let store = try started(name)
         try store.finish(round: round, now: 2)
         let finished = LinkRound(seed: sampleSeed(), ops: try XCTUnwrap(store.round(round)?.ops))
         try store.receive(phoneMessage([finished], sentAt: 2))
-        XCTAssertFalse(try store.receive(phoneMessage([], sentAt: 3)))
+        XCTAssertEqual(store.round(round)?.isOnPhone, true)
+        return store
+    }
+
+    /// After a week the phone no longer lists a finished round; that takes nothing back.
+    func testSilenceAfterAWeekMeansNothing() throws {
+        let week = ScoreStore.phoneListsFinished
+        let store = try confirmed("store")
+        XCTAssertEqual(try store.accept(phoneMessage([], sentAt: week + 3)), ScoreStore.Receipt())
         XCTAssertEqual(store.round(round)?.isOnPhone, true)
         try store.compact()
         let reopened = try ScoreStore(directory: folder("store"))
         XCTAssertEqual(reopened.round(round)?.isOnPhone, true)
+        // So the next round replaces the card.
+        try reopened.receive(phoneMessage([], active: "round-2", sentAt: week + 4))
+        XCTAssertNil(reopened.round(round))
 
         // A different phone has never shown that it holds the round.
-        let other = PhoneMessage(device: "p-00000002", sentAt: 4, active: "round-2", rounds: [], gone: []).json.text
-        XCTAssertTrue(try reopened.receive(other))
-        XCTAssertEqual(reopened.round(round)?.isOnPhone, false)
+        let other = try confirmed("other")
+        let message = PhoneMessage(device: "p-00000002", sentAt: week + 4, active: "round-2", rounds: [], gone: [])
+        XCTAssertTrue(try other.accept(message.json.text).shouldPublish)
+        XCTAssertEqual(other.round(round)?.isOnPhone, false)
+    }
 
-        // The first one has, so its next round replaces the card.
-        try store.receive(phoneMessage([], active: "round-2", sentAt: 5))
+    /// Within the week, silence means the phone lost the round: it was restored from a
+    /// backup, perhaps, and this is the only copy.
+    func testSilenceWithinAWeekMeansThePhoneLostIt() throws {
+        let store = try confirmed("store")
+        let week = ScoreStore.phoneListsFinished
+        let restored = phoneMessage([], active: "round-2", sentAt: week + 2)
+        let wanted = ScoreStore.Receipt(changed: true, shouldPublish: true)
+        XCTAssertEqual(try store.accept(restored), wanted)
+        XCTAssertEqual(store.round(round)?.isOnPhone, false)
+        guard case .watch(let sent)? = parseMessage(store.publish(now: 9)) else { return XCTFail("not a watch message") }
+        XCTAssertTrue(sent.rounds.contains { $0.seed.id == round })
+        // Said once, and later silence can't bring the phone's word back.
+        XCTAssertFalse(try store.accept(phoneMessage([], active: "round-2", sentAt: week + 3)).shouldPublish)
+        XCTAssertEqual(try ScoreStore(directory: folder("store")).round(round)?.isOnPhone, false)
+        // Once the phone has it again, it may go.
+        let back = LinkRound(seed: sampleSeed(), ops: try XCTUnwrap(store.round(round)?.ops))
+        try store.receive(phoneMessage([back], active: "round-2", sentAt: week + 4))
         XCTAssertNil(store.round(round))
+    }
+
+    /// The phone lists the round without a score held here, so a message was lost.
+    func testAGapIsAnsweredOnce() throws {
+        let store = try started()
+        try store.enter(round: round, hole: 1, entry: ScoreEntry(score: .set(5)), now: 1)
+        let behind = LinkRound(seed: sampleSeed(), ops: [])
+        let answer = ScoreStore.Receipt(changed: false, shouldPublish: true)
+        XCTAssertEqual(try store.accept(phoneMessage([behind], active: round, sentAt: 2)), answer)
+        XCTAssertEqual(try store.accept(phoneMessage([behind], active: round, sentAt: 3)), ScoreStore.Receipt())
+        // A new score is a new gap.
+        try store.enter(round: round, hole: 2, entry: ScoreEntry(score: .set(4)), now: 4)
+        XCTAssertEqual(try store.accept(phoneMessage([behind], active: round, sentAt: 5)), answer)
+        let level = LinkRound(seed: sampleSeed(), ops: try XCTUnwrap(store.round(round)?.ops))
+        XCTAssertEqual(try store.accept(phoneMessage([level], active: round, sentAt: 6)), ScoreStore.Receipt())
+    }
+
+    func testAClockSetBack() throws {
+        let hour = ScoreStore.clockCorrection
+        let first = LinkRound(seed: sampleSeed("first"), ops: [])
+        let second = LinkRound(seed: sampleSeed("second"), ops: [])
+        let store = try ScoreStore(directory: folder("store"))
+        try store.receive(phoneMessage([first], active: "first", sentAt: 10 * hour))
+        // A round never seen before has just been started, whatever the clock says.
+        try store.receive(phoneMessage([first, second], active: "second", sentAt: 10 * hour - 5))
+        XCTAssertEqual(store.active, "second")
+        // Both known: slightly behind is a late delivery, far behind a corrected clock.
+        try store.receive(phoneMessage([first, second], active: "first", sentAt: 9 * hour - 5))
+        XCTAssertEqual(store.active, "second")
+        try store.receive(phoneMessage([first, second], active: "first", sentAt: 9 * hour - 6))
+        XCTAssertEqual(store.active, "first")
     }
 
     func testAnythingElseIsIgnored() throws {

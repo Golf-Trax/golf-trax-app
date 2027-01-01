@@ -110,11 +110,22 @@ a phone that lost it. Unknown `v` → ignore the whole message and keep it.
   phone lists it in `gone`, or (b) it is complete and the phone's latest message
   held every op the watch holds. It never drops on age or for space.
   The watch may keep a finished round longer, to show its card until the next one.
+- The phone's silence about a finished round it had confirmed means nothing once
+  `sentAt` is more than 7 days after the round's newest `done` op. Within those 7 days
+  it means the phone has lost the round (restored from an old backup, say): the watch
+  keeps it, no longer counts it as on the phone, and publishes it again.
+- A message may change the active round if the watch did not hold that round before, or
+  if its `sentAt` is not earlier than that of the message which set the current one. A
+  `sentAt` more than 1 hour earlier is a corrected clock and is accepted too.
+- A side that receives a message listing a round without some of the ops it holds
+  publishes again, once for each such gap.
 - Receiving a round the phone has never heard of creates it from the seed.
   Receiving a deleted one does nothing.
 
 iOS: `updateApplicationContext` (+ `sendMessage` when reachable, `transferFile`
-over 50 KB). Android: one `DataItem` per side, set urgent; over 90 KB the text
+over 50 KB). A failed send is retried after 5, 30, 120 and 600 seconds, then at the
+next message or change in the connection; a watch just switched to, or that has just
+installed the app, is sent the latest message. Android: one `DataItem` per side, set urgent; over 90 KB the text
 travels as an Asset under the same `message` key. The phone's native
 layer writes each inbound message to disk before handing it to JavaScript, and
 deletes it only after JavaScript reports it stored.

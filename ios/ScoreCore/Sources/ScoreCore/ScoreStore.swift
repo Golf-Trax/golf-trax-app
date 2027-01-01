@@ -155,8 +155,14 @@ public final class ScoreStore {
     private let newerMessage: URL
     private let newId: () -> String
     private var state: StoreState
+    private var gapAnswer = GapAnswer()
     private var compactAbove = ScoreStore.smallestCompaction
     private static let smallestCompaction = 131_072
+
+    /// How long the phone lists a finished round (§5), in milliseconds.
+    static let phoneListsFinished = 7.0 * 86_400_000
+    /// A message this far behind the last is from a corrected clock, not a late delivery.
+    static let clockCorrection = 3_600_000.0
 
     public let device: String
 
@@ -222,15 +228,48 @@ public final class ScoreStore {
     /// looked at, until another is being played.
     @discardableResult
     public func receive(_ text: String) throws -> Bool {
+        try accept(text).changed
+    }
+
+    public struct Receipt: Equatable, Sendable {
+        public var changed = false
+        /// The phone should be told what is held here: something changed, or the message
+        /// lacks scores this watch holds, for the first time.
+        public var shouldPublish = false
+    }
+
+    /// `receive`, and whether the phone is owed an answer.
+    public func accept(_ text: String) throws -> Receipt {
         switch parseMessage(text) {
         case .phone(let message):
-            return try receive(message)
+            let changed = try receive(message)
+            let held = state.rounds.compactMap { round in
+                round.seed.map { LinkRound(seed: $0, ops: round.ops) }
+            }
+            let hasGap = gapAnswer.isDue(missingOps(from: message.rounds, held: held))
+            return Receipt(changed: changed, shouldPublish: changed || hasGap)
         case .newer:
             try DurableFile.replace(newerMessage, with: Array(text.utf8))
-            return false
+            return Receipt()
         case .watch, .none:
-            return false
+            return Receipt()
         }
+    }
+
+    /// Whether a message may say which round is being played. A large one travels as a
+    /// file and can arrive after a newer small one, and then may not.
+    private func isCurrent(_ message: PhoneMessage, active: String) -> Bool {
+        // New to this watch, so the player has just started it, whatever the clocks say.
+        if round(active) == nil { return true }
+        return message.sentAt >= state.activeAt
+            || message.sentAt < state.activeAt - ScoreStore.clockCorrection
+    }
+
+    /// A round the phone had and now leaves out. It lists finished rounds for a week, so
+    /// until then silence means it lost the round, as one restored from a backup does.
+    private func isPastListing(_ held: HeldRound, sentAt: Double) -> Bool {
+        guard let done = held.ops.filter({ $0.field == .done }).map({ $0.t }).max() else { return false }
+        return sentAt - Double(done) > ScoreStore.phoneListsFinished
     }
 
     private func receive(_ message: PhoneMessage) throws -> Bool {
@@ -242,9 +281,8 @@ public final class ScoreStore {
                 record.rounds.append(incoming)
             }
         }
-        // A large message travels as a file and can arrive after a newer small one.
         // "None active" changes nothing: the last round stays up until there is another.
-        if let active = message.active, active != state.active, message.sentAt >= state.activeAt {
+        if let active = message.active, active != state.active, isCurrent(message, active: active) {
             record.active = .set(active, sentAt: message.sentAt)
         }
         let isSamePhone = state.phone.map { sameText($0, message.device) } ?? false
@@ -255,11 +293,10 @@ public final class ScoreStore {
         for held in next.rounds {
             let before = round(held.id)
             let isGone = message.gone.contains { sameText($0, held.id) }
-            // The phone stops listing old rounds; that takes back nothing it showed before.
             let isListed = message.rounds.contains { sameText($0.seed.id, held.id) }
             let wasOnPhone = before?.isOnPhone ?? false
             let isOnPhone = watchMayDrop(round: held.id, held: held.ops, phone: message)
-                || (!isListed && isSamePhone && wasOnPhone)
+                || (!isListed && isSamePhone && wasOnPhone && isPastListing(held, sentAt: message.sentAt))
             let isAnotherActive = message.active.map { !sameText($0, held.id) } ?? false
             if isGone || (isOnPhone && (before == nil || isAnotherActive)) {
                 record.rounds.removeAll { sameText($0.seed.id, held.id) }

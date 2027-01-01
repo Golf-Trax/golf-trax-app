@@ -8,15 +8,12 @@ import WatchKit
 final class PhoneLink: NSObject {
     static let shared = PhoneLink()
 
-    /// Above this a message travels as a file.
-    private static let largestContext = 50 * 1024
-
     /// Set before `activate`; called on the main thread.
     var onMessage: (@MainActor (String) -> Void)?
 
     private var heldTasks: [WKWatchConnectivityRefreshBackgroundTask] = []
     private var observations: [NSKeyValueObservation] = []
-    private var unsent: String?
+    private var outbox = Outbox()
 
     func activate() {
         guard WCSession.isSupported() else { return }
@@ -30,35 +27,45 @@ final class PhoneLink: NSObject {
     }
 
     func send(_ message: String) {
-        unsent = message
-        sendUnsent()
+        outbox.put(message)
+        sendDue()
     }
 
-    private func sendUnsent() {
-        guard WCSession.isSupported(), let message = unsent else { return }
+    private func sendDue() {
+        guard WCSession.isSupported() else { return }
         let session = WCSession.default
-        guard session.activationState == .activated else { return }
+        guard session.activationState == .activated, let parcel = outbox.next() else { return }
+        // Each message holds everything, so files still queued are redundant. Cancelling
+        // one reports an error for its ticket, which the outbox knows to ignore.
+        session.outstandingFileTransfers.forEach { $0.cancel() }
         do {
-            if message.utf8.count > PhoneLink.largestContext {
-                // Each message holds everything, so earlier ones still queued are redundant.
-                session.outstandingFileTransfers.forEach { $0.cancel() }
+            if parcel.isFile {
                 let file = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("to-phone-\(UUID().uuidString).json")
-                try Data(message.utf8).write(to: file)
-                session.transferFile(file, metadata: nil)
+                    .appendingPathComponent("to-phone-\(parcel.ticket).json")
+                try Data(parcel.message.utf8).write(to: file)
+                // Finished or failed is reported to the delegate.
+                session.transferFile(file, metadata: ["ticket": parcel.ticket])
             } else {
-                try session.updateApplicationContext(["message": message])
+                // The ticket makes a message sent again differ from the time before.
+                let contents = ["message": parcel.message, "ticket": parcel.ticket]
+                try session.updateApplicationContext(contents)
                 if session.isReachable {
-                    session.sendMessage(["message": message], replyHandler: nil) { _ in
+                    session.sendMessage(contents, replyHandler: nil) { _ in
                         // The application context above delivers it anyway.
                     }
                 }
+                outbox.finished(parcel.ticket)
             }
-            unsent = nil
         } catch {
-            // Every score is safe in the journal and the next message carries them all.
             NSLog("GolfTrax: message for the phone not accepted yet: %@", "\(error)")
+            retry(after: outbox.failed(parcel.ticket))
         }
+    }
+
+    /// One wait, a few times at most; see `Outbox.retryDelays`.
+    private func retry(after delay: Double?) {
+        guard let delay else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.sendDue() }
     }
 
     // MARK: Background deliveries
@@ -81,12 +88,6 @@ final class PhoneLink: NSObject {
         }
     }
 
-    /// For a message that arrived while the scores could not be opened.
-    func readLatestAgain() {
-        guard WCSession.isSupported(), WCSession.default.activationState == .activated else { return }
-        deliver(WCSession.default.receivedApplicationContext["message"] as? String)
-    }
-
     private func deliver(_ text: String?) {
         guard let text else { return }
         DispatchQueue.main.async { [self] in
@@ -101,11 +102,11 @@ extension PhoneLink: WCSessionDelegate {
         guard state == .activated else { return }
         // Covers a delivery that was cut short before its message reached the disk.
         deliver(session.receivedApplicationContext["message"] as? String)
-        DispatchQueue.main.async { [self] in sendUnsent() }
+        DispatchQueue.main.async { [self] in sendDue() }
     }
 
     func sessionReachabilityDidChange(_ session: WCSession) {
-        DispatchQueue.main.async { [self] in sendUnsent() }
+        DispatchQueue.main.async { [self] in sendDue() }
     }
 
     func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
@@ -118,11 +119,22 @@ extension PhoneLink: WCSessionDelegate {
 
     func session(_ session: WCSession, didReceive file: WCSessionFile) {
         // The file is deleted as soon as this returns.
-        guard let bytes = try? DurableFile.read(file.fileURL) else { return }
-        deliver(String(decoding: bytes, as: UTF8.self))
+        deliver(DurableFile.text(file.fileURL))
     }
 
     func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: Error?) {
-        try? FileManager.default.removeItem(at: fileTransfer.file.fileURL)
+        let url = fileTransfer.file.fileURL
+        let ticket = fileTransfer.file.metadata?["ticket"] as? String ?? ""
+        // Read before the file goes: it may be from before this process started.
+        let message = error == nil ? nil : DurableFile.text(url)
+        try? FileManager.default.removeItem(at: url)
+        DispatchQueue.main.async { [self] in
+            if let error {
+                NSLog("GolfTrax: file for the phone not delivered: %@", "\(error)")
+                retry(after: outbox.failed(ticket, message: message))
+            } else {
+                outbox.finished(ticket)
+            }
+        }
     }
 }
