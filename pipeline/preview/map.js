@@ -2,20 +2,40 @@
 const $ = i => document.getElementById(i), YD = 0.9144, FT = 0.3048
 const BINS = [[1.5, '#f4f1c9', 'under 1.5%'], [2.5, '#f2cf73', '1.5 to 2.5%'], [3.5, '#ea9140', '2.5 to 3.5%'], [5, '#cf4a3c', '3.5 to 5%'], [1e9, '#7c1f4f', 'over 5%']]
 const shade = s => BINS.find(b => s < b[0])[1]
-let C, sel = 0, me = null, putt = [], view, gview, rules = false, index = [], packs = {}
+let C, sel = 0, me = null, onTee = false, order = [], putt = [], view, gview, rules = false, index = [], packs = {}
 
 $('key').innerHTML = BINS.map(b => `<span><i style="background:${b[1]}"></i>${b[2]}</span>`).join('')
 
-/* Heights are stored as steps in cm: each cell minus its west neighbour, first column minus the cell to the north. */
+/* Compact files: see pipeline/preview/compact.py. Rings are zigzag base-32 deltas in decimetres. */
+const A64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_', V64 = Object.fromEntries([...A64].map((c, i) => [c, i]))
+function unline(s) {
+  const o = []; let v = 0, sh = 0, x = 0, y = 0, k = 0
+  for (const c of s) { const n = V64[c]; v |= (n & 31) << sh; if (n & 32) { sh += 5; continue } const d = v & 1 ? -(v + 1) / 2 : v / 2; v = sh = 0; if (k++ & 1) { y += d; o.push(x, y) } else x += d }
+  return o
+}
+/* Heights in cm near the green: each cell is west + north - northwest plus a small step. */
 function heights(g) {
   if (g.H) return g.H
-  const b = Uint8Array.from(atob(g.z), c => c.charCodeAt(0)), d = new Int8Array(b.buffer), H = new Float32Array(d.length)
-  let first = g.b
-  for (let r = 0, i = 0; r < g.h; r++) {
-    first += d[i]; let cur = first; H[i++] = cur / 100
-    for (let c = 1; c < g.w; c++) { cur += d[i]; H[i++] = cur / 100 }
+  const Z = new Float32Array(g.w * g.h).fill(NaN), S = []; let q = 0, held = null
+  let add = 0
+  for (const c of g.r) if (c == '-') add += 62; else { S.push(add + V64[c]); add = 0 }
+  const next = () => {
+    if (held !== null) { const v = held; held = null; return v }
+    const c = g.e[q++]; if (c == '~') { const v = V64[g.e[q]] * 64 + V64[g.e[q + 1]] - 2048; q += 2; return v }
+    const v = V64[c]; held = (v & 7) - 4; return (v >> 3) - 4
   }
-  return g.H = H
+  for (let r = 0; r < g.h; r++) for (let c = S[2 * r], n = c + S[2 * r + 1]; c < n; c++) {
+    const k = r * g.w + c, w = c ? Z[k - 1] : NaN, u = r ? Z[k - g.w] : NaN, d = r && c ? Z[k - g.w - 1] : NaN
+    Z[k] = (w == w && u == u && d == d ? w + u - d : w == w ? w : u == u ? u : g.b) + next()
+  }
+  return g.H = Z.map(v => v / 100)
+}
+function unpack(m) {
+  if (m.ready) return m
+  for (const g of m.greens) g.p = unline(g.p)
+  for (const k of 'fbtw') m[k] = (m[k] || []).map(s => ({ k: unline(s) }))
+  for (const h of m.holes || []) { h.l = unline(h.l); h.t = h.t.map(([x, y]) => ({ x, y })) }
+  m.ready = true; return m
 }
 /* Slope = gradient of the least-squares plane over 5 x 5 m, the same rule the map builder uses. */
 function slopes(g) {
@@ -61,9 +81,11 @@ function drawCourse() {
   C.greens.forEach((g, i) => {
     path(x, pts(g.p), T); x.fillStyle = shade(g.s[0]); x.fill(); x.strokeStyle = i == sel ? '#fff' : '#0c1f17'; x.lineWidth = i == sel ? 3 : 1; x.stroke()
   })
+  x.font = '700 13px Archivo,sans-serif'; x.textAlign = 'center'
+  C.greens.forEach((g, i) => { const q = hole(i); if (!q?.n) return; const [a, b] = T(g.c.map(v => v / 10)); x.strokeStyle = '#17342a'; x.lineWidth = 4; x.strokeText(q.n, a + 15, b - 9); x.fillStyle = '#fff'; x.fillText(q.n, a + 15, b - 9) })
   const g = C.greens[sel], c = T(g.c.map(v => v / 10))
   x.beginPath(); x.arc(...c, 16, 0, 7); x.strokeStyle = '#fff'; x.lineWidth = 2; x.stroke()
-  if (me) { const m = T(me); x.setLineDash([6, 5]); x.beginPath(); x.moveTo(...m); x.lineTo(...c); x.stroke(); x.setLineDash([]); x.beginPath(); x.arc(...m, 7, 0, 7); x.fillStyle = '#ffd84a'; x.fill(); x.strokeStyle = '#14231a'; x.stroke() }
+  if (me) { const m = T(me), q = hole(sel); x.setLineDash([6, 5]); x.beginPath(); x.moveTo(...m); if (onTee && q.l?.length > 2) pts(q.l).slice(1, -1).forEach(p => x.lineTo(...T(p))); x.lineTo(...c); x.stroke(); x.setLineDash([]); x.beginPath(); x.arc(...m, 7, 0, 7); x.fillStyle = '#ffd84a'; x.fill(); x.strokeStyle = '#14231a'; x.stroke() }
   const n = T([mx, my + 1]), o = T([mx, my]), a = Math.atan2(n[1] - o[1], n[0] - o[0])
   x.save(); x.translate(w - 26, 28); x.rotate(a); x.fillStyle = '#fff'; x.beginPath(); x.moveTo(13, 0); x.lineTo(-7, 6); x.lineTo(-7, -6); x.fill(); x.restore(); x.fillStyle = '#fff'; x.font = '600 13px Archivo,sans-serif'; x.textAlign = 'center'; x.fillText('N', w - 26, 58)
   /* scale bar */
@@ -82,7 +104,8 @@ function drawGreen() {
   /* 10 cm contours by marching the sides of 1 m cells */
   x.strokeStyle = '#14231a88'; x.lineWidth = rules ? .5 : 1; x.beginPath()
   for (let r = 0; r < g.h - 1; r++) for (let c = 0; c < g.w - 1; c++) {
-    const k = r * g.w + c, z = [H[k], H[k + 1], H[k + g.w + 1], H[k + g.w]], bx = g.x / 10 + c + .5, by = g.y / 10 - r - .5, V = [[bx, by], [bx + 1, by], [bx + 1, by - 1], [bx, by - 1]]
+    const k = r * g.w + c, z = [H[k], H[k + 1], H[k + g.w + 1], H[k + g.w]]; if (z.some(Number.isNaN)) continue
+    const bx = g.x / 10 + c + .5, by = g.y / 10 - r - .5, V = [[bx, by], [bx + 1, by], [bx + 1, by - 1], [bx, by - 1]]
     for (let l = Math.ceil(Math.min(...z) * 10) / 10; l <= Math.max(...z); l += .1) {
       const t = []; for (let i = 0; i < 4; i++) { const j = (i + 1) % 4; if ((z[i] < l) != (z[j] < l)) { const u = (l - z[i]) / (z[j] - z[i]); t.push(T([V[i][0] + u * (V[j][0] - V[i][0]), V[i][1] + u * (V[j][1] - V[i][1])])) } }
       for (let i = 0; i + 1 < t.length; i += 2) { x.moveTo(...t[i]); x.lineTo(...t[i + 1]) }
@@ -102,11 +125,21 @@ function drawGreen() {
   if (putt.length) { const q = putt.map(T); if (q[1]) { x.beginPath(); x.moveTo(...q[0]); x.lineTo(...q[1]); x.strokeStyle = '#14231a'; x.lineWidth = 3; x.stroke() } q.forEach((p, i) => { x.beginPath(); x.arc(...p, i ? 6 : 7, 0, 7); x.fillStyle = i ? '#14231a' : '#fff'; x.fill(); x.strokeStyle = i ? '#fff' : '#14231a'; x.lineWidth = 2; x.stroke() }) }
   if (!rules) { x.fillStyle = '#fff'; x.fillRect(14, h - 14, 10 * FT * s, 3); x.font = '600 13px Archivo,sans-serif'; x.fillText('10 feet', 14, h - 20) }
 }
-const label = i => { const q = (C.holes || []).find(q => q.g == i); return q && q.n ? `Hole ${q.n}${q.loop ? ' ' + q.loop : ''}` : `Green ${i + 1} of ${C.greens.length}` }
+const hole = i => (C.holes || []).find(q => q.g == i)
+const label = i => { const q = hole(i), p = C.greens[i].practice; return q && q.n ? `Hole ${q.n}${q.par ? ', par ' + q.par : ''}${q.loop ? ' (' + q.loop + ')' : ''}` : p ? 'Practice green' : `Green ${i + 1} of ${C.greens.length}` }
+/* From the tee, yards follow the drawn line of play. From anywhere else, a straight line. */
+function yards() {
+  const q = hole(sel), G = C.greens[sel]
+  if (!onTee || !q || !(q.l?.length > 2)) return fmb(me, G)
+  const P = [me, ...pts(q.l).slice(1, -1)]; let run = 0
+  while (P.length > 1 && inside(pts(G.p), ...P.at(-1))) P.pop()
+  for (let i = 1; i < P.length; i++) run += Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1])
+  return fmb(P.at(-1), G).map(v => Math.round(v + run / YD))
+}
 function words() {
-  const G = C.greens[sel], f = me && fmb(me, G)
+  const G = C.greens[sel], f = me && yards()
   ;['yf', 'ym', 'yb'].forEach((i, k) => $(i).textContent = f ? f[k] : '–')
-  $('stand').textContent = me ? `Yards to ${label(sel).toLowerCase()}, in a straight line from the yellow dot.` : 'Tap a green to open it. Tap anywhere else to stand there and see the yards.'
+  $('stand').textContent = me ? onTee ? `${label(sel)}: yards from the back tee, along the hole. Tap anywhere to measure from there.` : `Yards to the chosen green, in a straight line from the yellow dot.` : 'Tap a green to open it. Tap anywhere else to stand there and see the yards.'
   const H = heights(G.g)
   if (putt.length == 2) {
     const [a, b] = putt, d = Math.hypot(a[0] - b[0], a[1] - b[1]) / FT, dz = (at(G.g, H, ...b) - at(G.g, H, ...a)) / .0254
@@ -114,21 +147,25 @@ function words() {
   } else $('putt').textContent = putt.length ? 'Now tap the hole.' : `${label(sel)}. Typical slope ${G.s[0].toFixed(1)}%. ${G.d ? 'This one looks wrong and would be held back. ' : ''}Tap the ball, then the hole, to read a putt.`
 }
 const draw = () => { if (C) { drawCourse(); drawGreen(); words() } }
-const pick = i => { sel = (i + C.greens.length) % C.greens.length; putt = []; draw() }
+function pick(i) {
+  sel = i; putt = []
+  const t = hole(i)?.t?.[0]; onTee = !!t; if (t) me = [t.x / 10, t.y / 10]
+  draw()
+}
+const step = d => pick(order[(order.indexOf(sel) + d + order.length) % order.length])
 async function open(id) {
   const row = index.find(r => r[0] == id)
   $('name').textContent = row ? row[1] : ''; $('sub').textContent = 'Loading the map…'
-  try { C = (packs[row[3]] ??= await (await fetch(`packs/${row[3]}.json`)).json())[id] } catch { $('sub').textContent = 'That map didn’t load. Check your connection and pick the course again.'; return }
-  sel = 0; me = null; putt = []
-  /* stand on the tee that makes the most ordinary approach shot, so the yards show at once */
-  const c = C.greens[0].c, t = (C.t || []).map(k => { const P = pts(k.k); return [P.reduce((a, p) => a + p[0], 0) / P.length, P.reduce((a, p) => a + p[1], 0) / P.length] }).sort((a, b) => Math.abs(Math.hypot(a[0] - c[0] / 10, a[1] - c[1] / 10) - 150) - Math.abs(Math.hypot(b[0] - c[0] / 10, b[1] - c[1] / 10) - 150))[0]
-  if (t) me = t
-  $('sub').textContent = `${C.state}. ${C.greens.length} greens measured from a ${C.laser[1]} laser survey${C.held ? '. Held back: ' + C.held : ''}`
-  draw()
+  try { C = (packs[row[3]] ??= await (await fetch(`p/${row[3]}.json`)).json())[id]; unpack(C) } catch { $('sub').textContent = 'That map didn’t load. Check your connection and pick the course again.'; return }
+  me = null; onTee = false
+  const rank = i => { const q = hole(i); return q?.n ? [q.loop || '', q.n] : ['~', C.greens[i].practice ? 1e3 + i : i] }
+  order = C.greens.map((_, i) => i).sort((a, b) => { const x = rank(a), y = rank(b); return x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : x[1] - y[1] })
+  $('sub').textContent = `${C.state}. ${C.greens.length} greens measured from a ${C.laser[1]} laser survey${C.held ? '. Held back: ' + C.held : ''}${(C.holes || []).some(q => q.n) ? '' : '. Hole numbers not known yet'}`
+  pick(order[0])
 }
-$('course').addEventListener('click', e => { if (!C) return; const [x, y] = view.I(e.offsetX, e.offsetY); let b = -1, d = 14 / view.s; C.greens.forEach((g, i) => { const k = inside(pts(g.p), x, y) ? 0 : Math.hypot(g.c[0] / 10 - x, g.c[1] / 10 - y) - 8; if (k < d) { d = k; b = i } }); if (b >= 0) pick(b); else { me = [x, y]; draw() } })
+$('course').addEventListener('click', e => { if (!C) return; const [x, y] = view.I(e.offsetX, e.offsetY); let b = -1, d = 14 / view.s; C.greens.forEach((g, i) => { const k = inside(pts(g.p), x, y) ? 0 : Math.hypot(g.c[0] / 10 - x, g.c[1] / 10 - y) - 8; if (k < d) { d = k; b = i } }); if (b >= 0) pick(b); else { me = [x, y]; onTee = false; draw() } })
 $('green').addEventListener('click', e => { if (!C) return; const p = gview.I(e.offsetX, e.offsetY); if (!inside(gview.P, ...p)) return; putt = putt.length == 2 ? [p] : [...putt, p]; draw() })
-$('prev').onclick = () => C && pick(sel - 1); $('next').onclick = () => C && pick(sel + 1)
+$('prev').onclick = () => C && step(-1); $('next').onclick = () => C && step(1)
 $('rules').onclick = () => { rules = !rules; $('rules').setAttribute('aria-pressed', rules); draw() }
 function hits() {
   const q = $('q').value.trim().toLowerCase(), u = $('hits'); u.textContent = ''
