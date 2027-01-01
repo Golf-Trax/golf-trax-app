@@ -52,8 +52,35 @@ function whenIdle(cb: () => void): void {
   else window.addEventListener('load', deferred, { once: true })
 }
 
-ReactDOM.createRoot(rootEl).render(
-  <React.StrictMode>
-    <AppRoot />
-  </React.StrictMode>,
-)
+/**
+ * Extra start-up for the store apps and the test harness. Gated on the build mode,
+ * not at run time, so the web bundle contains neither the code nor its chunks.
+ */
+function prepare(): Promise<void> | null {
+  if (import.meta.env.MODE === 'native') {
+    return import('./watch/native').then((m) => m.startNative())
+  }
+  if (import.meta.env.MODE === 'harness') {
+    return import('./watch/harness').then((m) => m.installHarness())
+  }
+  return null
+}
+
+function render(): void {
+  ReactDOM.createRoot(rootEl).render(
+    <React.StrictMode>
+      <AppRoot />
+    </React.StrictMode>,
+  )
+}
+
+const preparing = prepare()
+if (preparing) {
+  // Never let a stuck restore keep a golfer out of the app.
+  const limit = new Promise<void>((done) => setTimeout(done, 5000))
+  void Promise.race([preparing, limit])
+    .catch((err) => console.error('Start-up step failed', err))
+    .then(render)
+} else {
+  render()
+}

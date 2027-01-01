@@ -1,13 +1,26 @@
 /**
  * Repository for rounds (drafts + completed). Wraps Dexie access and keeps
- * derived totals in sync on write.
+ * derived totals in sync on write. Another account's rounds are treated as absent
+ * throughout (`visibleRounds.ts`).
  */
 import { db } from './db'
+import { accountReady, accountSettled, newRoundOwner } from './accountRepo'
+import type { ScoreOp } from '@/domain/scoreOps'
+import { hiddenRounds, isShown, shown, viewerReady, VIEWER_TABLES } from './visibleRounds'
 import { markCoursePlayed } from './coursesRepo'
-import type { Gender, Round, RoundLength } from './types'
+import type { Gender, HoleEntry, Round, RoundLength } from './types'
 import type { ApiCourse } from '@/api/types'
 import { findTee, formatCourseName } from '@/domain/course'
-import { applyHolePatches, buildHoles, computeTotals, type HolePatch } from '@/domain/round'
+import { sortableDate } from '@/domain/dates'
+import { baseBeforeEdit } from '@/domain/serverCard'
+import { buildHoles, computeTotals, type HolePatch } from '@/domain/round'
+import {
+  enterHolePatches,
+  finishScoredRound,
+  forgetScores,
+  notifyScoresChanged,
+  opsOf,
+} from './scoreRepo'
 
 /**
  * Create a new draft round from a course + selected tee + round length,
@@ -27,7 +40,7 @@ export async function createDraftRound(
 
   const now = new Date().toISOString()
   const totals = computeTotals(holes)
-  const round: Round = {
+  const draft: Omit<Round, 'owner'> = {
     id: crypto.randomUUID(),
     courseId: course.id,
     courseName: formatCourseName(course),
@@ -43,50 +56,59 @@ export async function createDraftRound(
     updatedAt: now,
     // Phase 2 sync bookkeeping. `dirty = 1` on every write (§5.2); the push
     // additionally filters to completed rounds (§11.11), so a dirty draft is
-    // never actually pushed. `owner = 'local'` until an account adopts it.
+    // never actually pushed.
     dirty: 1,
-    owner: 'local',
   }
-  await db.rounds.add(round)
+  await accountReady()
+  const round = await db.transaction('rw', db.rounds, db.linkState, async () => {
+    const owned: Round = { ...draft, owner: await newRoundOwner() }
+    await db.rounds.add(owned)
+    return owned
+  })
+  notifyScoresChanged(round.id)
   return round
 }
 
 /** Fetch a round by id, treating a soft-deleted (tombstoned) round as absent. */
 export async function getRound(id: string): Promise<Round | undefined> {
   const round = await db.rounds.get(id)
-  return round && !round.deletedAt ? round : undefined
+  return round && !round.deletedAt && (await isShown(round)) ? round : undefined
 }
 
-/** Persist a round, refreshing derived totals and the updatedAt timestamp. */
-export async function saveRound(round: Round): Promise<void> {
-  const totals = computeTotals(round.holes)
-  await db.rounds.put({
-    ...round,
-    totalScore: totals.totalScore,
-    totalPar: totals.totalPar,
-    updatedAt: new Date().toISOString(),
-    dirty: 1,
-    // Edited by the golfer, so no longer just what a backup held.
-    restored: undefined,
-  })
+/** A round's score log, for display. Empty for a round {@link getRound} won't return. */
+export async function getRoundOps(id: string): Promise<ScoreOp[]> {
+  return (await getRound(id)) ? opsOf(id) : []
 }
 
 /**
- * Patch holes within a round, re-deriving GIR and refreshing totals. Works on
- * both drafts and finalized rounds, and never changes `status`, notes or sync
- * bookkeeping. The read and the write share one transaction so that
- * back-to-back calls cannot overwrite each other.
+ * Patch holes within a round, through the score log (`scoreRepo`), which keeps
+ * GIR and totals in step. Works on drafts and finalized rounds, and never changes
+ * `status`, notes or ownership. The patches are recorded all or none.
  */
-export async function updateHolesInRound(id: string, patches: HolePatch[]): Promise<void> {
-  await db.transaction('rw', db.rounds, async () => {
+export function updateHolesInRound(id: string, patches: HolePatch[]): Promise<void> {
+  return enterHolePatches(id, patches)
+}
+
+/** {@link updateHolesInRound} for one hole. */
+export function updateHoleInRound(
+  id: string,
+  index: number,
+  patch: Partial<HoleEntry>,
+): Promise<void> {
+  return enterHolePatches(id, [{ index, patch }])
+}
+
+/** Update a round's free-text notes. */
+export async function updateRoundNotes(id: string, notes: string): Promise<void> {
+  // No wait once it is ready: writes then start in the order they were made.
+  if (!accountSettled()) await viewerReady()
+  await db.transaction('rw', VIEWER_TABLES, async () => {
     const round = await db.rounds.get(id)
-    if (!round) throw new Error('Round not found')
-    const holes = applyHolePatches(round.holes, patches)
-    const totals = computeTotals(holes)
+    if (!round || !(await isShown(round))) return
+    const base = baseBeforeEdit(round)
     await db.rounds.update(id, {
-      holes,
-      totalScore: totals.totalScore,
-      totalPar: totals.totalPar,
+      ...(base && { base }),
+      notes,
       updatedAt: new Date().toISOString(),
       dirty: 1,
       restored: undefined,
@@ -94,31 +116,35 @@ export async function updateHolesInRound(id: string, patches: HolePatch[]): Prom
   })
 }
 
-/** Update a round's free-text notes. */
-export async function updateRoundNotes(id: string, notes: string): Promise<void> {
-  await db.rounds.update(id, {
-    notes,
-    updatedAt: new Date().toISOString(),
-    dirty: 1,
-    restored: undefined,
-  })
-}
-
 /** All draft rounds, most-recently-updated first. Excludes tombstones. */
 export async function getDraftRounds(): Promise<Round[]> {
   const drafts = await db.rounds.where('status').equals('draft').toArray()
-  return drafts.filter((r) => !r.deletedAt).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+  const live = await shown(drafts.filter((r) => !r.deletedAt))
+  return live.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
 }
 
 /** All completed rounds, newest first (by play date). Excludes tombstones. */
 export async function getCompletedRounds(): Promise<Round[]> {
   const rounds = await db.rounds.where('status').equals('complete').toArray()
-  return rounds.filter((r) => !r.deletedAt).sort((a, b) => b.date.localeCompare(a.date))
+  const live = await shown(rounds.filter((r) => !r.deletedAt))
+  return live.sort((a, b) => sortableDate(b.date).localeCompare(sortableDate(a.date)))
 }
 
 /** Count of live (non-tombstoned) rounds, for the Settings summary. */
 export async function countRounds(): Promise<number> {
-  return db.rounds.filter((r) => !r.deletedAt).count()
+  const live = await db.rounds.filter((r) => !r.deletedAt).toArray()
+  return (await shown(live)).length
+}
+
+/** Rounds the server wouldn't take, among those shown. */
+export async function countRefusedRounds(): Promise<number> {
+  const refused = await db.rounds.filter((r) => r.refused === 1 && !r.deletedAt).toArray()
+  return (await shown(refused)).length
+}
+
+/** How many rounds wait here for another account: all that anybody else may know of them. */
+export async function countHiddenRounds(): Promise<number> {
+  return (await hiddenRounds()).length
 }
 
 /**
@@ -131,35 +157,19 @@ export async function countRounds(): Promise<number> {
  */
 export async function hasAnyRound(): Promise<boolean> {
   const first = await db.rounds.filter((r) => !r.deletedAt).first()
-  return first !== undefined
+  if (!first) return false
+  return (await isShown(first)) || (await countRounds()) > 0
 }
 
 /** Finalize a draft: mark complete, refresh totals, stamp the course as played. */
 export async function finalizeRound(id: string): Promise<void> {
-  const round = await db.transaction('rw', db.rounds, db.syncState, async () => {
-    const current = await db.rounds.get(id)
-    if (!current) throw new Error('Round not found')
-    const totals = computeTotals(current.holes)
-    // Saved while signed in: it is that account's, even if it can't be pushed
-    // yet, so sign-out warns about it and the next account never receives it.
-    const userId = (await db.syncState.get('sync'))?.userId
-    await db.rounds.update(id, {
-      status: 'complete',
-      totalScore: totals.totalScore,
-      totalPar: totals.totalPar,
-      updatedAt: new Date().toISOString(),
-      dirty: 1,
-      restored: undefined,
-      ...(userId && (current.owner ?? 'local') === 'local' ? { owner: userId } : {}),
-    })
-    return current
-  })
+  const { round } = await finishScoredRound(id)
   await markCoursePlayed(round.courseId, new Date(round.date))
 }
 
 /**
- * Delete a round. A round the server may hold (synced, or pushed and never
- * answered) is
+ * Delete a round. A round that has been synced, or may have been (pushed and
+ * never answered, or restored from a backup), is
  * **soft-deleted** — a tombstone (`deletedAt` + `dirty`) that propagates the
  * delete to other devices (PHASE2.md §5.2). The tombstone is hidden from all
  * reads and retained locally until it is reaped after the 90-day TTL once it
@@ -168,21 +178,26 @@ export async function finalizeRound(id: string): Promise<void> {
  * synced. A never-synced, local-only round has nothing to
  * propagate to, so it is hard-deleted immediately — preserving the MVP's
  * behavior for the pure-local user and avoiding a tombstone that would linger
- * with no account to sync (and reap) it away.
+ * with no account to sync (and reap) it away. So is any draft: drafts are never
+ * pushed. An account's finished round without a version is not so certain, as the
+ * server's answer to its first push may have been lost, so it leaves a tombstone.
  */
 export async function deleteRound(id: string): Promise<void> {
-  const round = await db.rounds.get(id)
-  if (!round) return
-  // A restored round, or one pushed without a reply, may be on the server even
-  // though this device holds no version for it: a hard delete would not stick.
-  const neverSynced =
-    round.version === undefined &&
-    (round.owner === undefined || round.owner === 'local') &&
-    !round.restored &&
-    !round.sent?.length
-  if (neverSynced) {
-    await db.rounds.delete(id)
-    return
-  }
-  await db.rounds.update(id, { deletedAt: new Date().toISOString(), dirty: 1 })
+  await viewerReady()
+  const deleted = await db.transaction('rw', [...VIEWER_TABLES, db.scoreOps], async () => {
+    const round = await db.rounds.get(id)
+    if (!round || !(await isShown(round))) return false
+    // A restored round, or one pushed without a reply, may be on the server even
+    // though this device holds no version for it: a hard delete would not stick.
+    const neverSynced =
+      round.version === undefined &&
+      !round.restored &&
+      !round.sent?.length &&
+      (round.status === 'draft' || round.owner === undefined || round.owner === 'local')
+    if (neverSynced) await db.rounds.delete(id)
+    else await db.rounds.update(id, { deletedAt: new Date().toISOString(), dirty: 1 })
+    await forgetScores(id)
+    return true
+  })
+  if (deleted) notifyScoresChanged(id)
 }

@@ -8,6 +8,11 @@ interface ImportMetaEnv {
   readonly VITE_AUTH0_DOMAIN: string
   readonly VITE_AUTH0_CLIENT_ID: string
   readonly VITE_AUTH0_AUDIENCE: string
+  // Store apps only: the separate Auth0 application of type Native. Unset → the
+  // store apps are local-only.
+  readonly VITE_AUTH0_NATIVE_CLIENT_ID: string
+  // Store apps only: where /api lives. Unset → https://golftrax.app.
+  readonly VITE_API_ORIGIN: string
   // Google Analytics (GA4) measurement id. Unset → analytics disabled. Only
   // active in production builds (src/analytics/config.ts).
   readonly VITE_GA_MEASUREMENT_ID: string

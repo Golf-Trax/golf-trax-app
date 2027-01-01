@@ -55,3 +55,34 @@ obj
 # Azure Static Web Apps CLI
 .swa
 swa-cli-output
+
+# Builds packaged into the store apps, the test harness and the try-it page
+dist-native
+dist-harness
+dist-demo
+
+# Android: outputs, local SDK path, and what `npx cap sync` copies in
+.gradle
+.kotlin
+android/build
+android/*/build
+android/local.properties
+android/capacitor-cordova-android-plugins
+android/app/src/main/assets/public
+android/app/src/main/assets/capacitor.config.json
+android/app/src/main/assets/capacitor.plugins.json
+android/app/src/main/res/xml/config.xml
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# iOS: outputs and what `npx cap sync` copies in
+ios/**/build
+ios/**/.build
+ios/**/DerivedData
+ios/**/xcuserdata
+ios/App/App/public
+ios/App/App/capacitor.config.json
+ios/App/App/config.xml
+ios/capacitor-cordova-ios-plugins

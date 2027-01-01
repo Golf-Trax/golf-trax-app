@@ -1,3 +1,4 @@
+import { apiUrl } from '@/native/http'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useParams } from 'react-router-dom'
 import { WifiOffIcon } from '@/components/icons'
@@ -74,7 +75,7 @@ export function SharedRoundPage() {
     setFailure(null)
   }
 
-  const src = `/api/share/${encodeURIComponent(shareId)}/image.png`
+  const src = apiUrl(`/api/share/${encodeURIComponent(shareId)}/image.png`)
 
   const problem: 'invalid' | Failure | null = !SHARE_ID.test(shareId) ? 'invalid' : failure
 

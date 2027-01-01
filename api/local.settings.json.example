@@ -10,6 +10,10 @@
     "AUTH0_DOMAIN": "auth.golftrax.app",
     "AUTH0_AUDIENCE": "https://api.golftrax.app",
 
+    "AUTH0_MGMT_DOMAIN": "your-tenant.us.auth0.com",
+    "AUTH0_MGMT_CLIENT_ID": "",
+    "AUTH0_MGMT_CLIENT_SECRET": "",
+
     "COSMOS_ENDPOINT": "https://your-account.documents.azure.com:443/",
     "COSMOS_KEY": "your_cosmos_primary_key",
     "COSMOS_DATABASE": "golftrax"

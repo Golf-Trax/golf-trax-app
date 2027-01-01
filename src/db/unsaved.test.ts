@@ -1,5 +1,6 @@
 // fake-indexeddb must be installed before the Dexie singleton is imported.
 import 'fake-indexeddb/auto'
+import Dexie from 'dexie'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { db } from './db'
 import { updateHolesInRound, updateRoundNotes } from './roundsRepo'
@@ -25,7 +26,7 @@ const row = async () => (await db.rounds.get(id))!
 const settle = () => new Promise((resolve) => setTimeout(resolve, 50))
 const never = () => new Promise(() => {}) as never
 
-/** A page closed before the write commits: the write never happens. */
+/** A page closed before the write commits: its transaction never happens. */
 function lostHole(patch: object, before: object) {
   const spy = vi.spyOn(db, 'transaction').mockImplementationOnce(never)
   saveHolePatch(id, { index: 0, patch }, before)
@@ -33,7 +34,7 @@ function lostHole(patch: object, before: object) {
   spy.mockRestore()
 }
 function lostNotes(notes: string, before: string) {
-  const spy = vi.spyOn(db.rounds, 'update').mockImplementationOnce(never)
+  const spy = vi.spyOn(db, 'transaction').mockImplementationOnce(never)
   saveNotes(id, notes, before)
   stashUnsaved()
   spy.mockRestore()
@@ -186,7 +187,7 @@ describe('a long burst of typing', () => {
   }
 
   it('keeps a bounded history and still recovers the whole note', async () => {
-    const spy = vi.spyOn(db.rounds, 'update').mockImplementation(never)
+    const spy = vi.spyOn(db, 'transaction').mockImplementation(never)
     const typed = type('x'.repeat(500), 'start')
     stashUnsaved()
     spy.mockRestore()
@@ -198,7 +199,7 @@ describe('a long burst of typing', () => {
   it('forgets values once a later one is committed', async () => {
     const typed = type('abc', 'start')
     await settle()
-    const spy = vi.spyOn(db.rounds, 'update').mockImplementation(never)
+    const spy = vi.spyOn(db, 'transaction').mockImplementation(never)
     type('de', typed)
     stashUnsaved()
     spy.mockRestore()
@@ -208,17 +209,17 @@ describe('a long burst of typing', () => {
   })
 
   it('keeps later keystrokes when an earlier write of the same text commits', async () => {
-    const real = db.rounds.update.bind(db.rounds)
-    const spy = vi
-      .spyOn(db.rounds, 'update')
-      .mockImplementationOnce(((key: string, changes: object) => real(key, changes)) as never)
-      .mockImplementation(never)
+    const real = db.transaction.bind(db) as unknown as (...args: unknown[]) => never
+    let writes = 0
+    // Only the first write's transaction happens (with those nested inside it).
+    const spy = vi.spyOn(db, 'transaction').mockImplementation(((...args: unknown[]) =>
+      Dexie.currentTransaction || writes++ === 0 ? real(...args) : never()) as never)
     saveNotes(id, 'a', 'start')
     saveNotes(id, 'ab', 'a')
     saveNotes(id, 'a', 'ab')
     await settle()
     // Only the second write lands before the page goes.
-    await real(id, { notes: 'ab' })
+    await db.rounds.update(id, { notes: 'ab' })
     stashUnsaved()
     spy.mockRestore()
     await recoverUnsaved()

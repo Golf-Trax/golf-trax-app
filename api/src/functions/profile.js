@@ -4,6 +4,9 @@ const { app } = require('@azure/functions')
 const { json } = require('../shared')
 const { requireAuth } = require('../auth')
 const { profileContainer, CosmosConfigError } = require('../cosmos')
+const { accountStore } = require('../account-store')
+const { withAccountGate } = require('../account-delete')
+const { finishAbandonedDeletions } = require('../account-finish')
 
 /**
  * GET/PUT /api/profile — the authenticated user's server-side profile
@@ -41,7 +44,26 @@ async function readProfile(userId) {
   }
 }
 
-const handler = requireAuth(async (request, context, { userId }) => {
+function mapCosmosError(err, context) {
+  if (err instanceof CosmosConfigError) {
+    context.error(err.message)
+    return json(500, { error: 'Sync storage is not configured on the server.' })
+  }
+  context.error('Profile request failed', err)
+  return json(500, { error: 'Could not read or write the profile.' })
+}
+
+// Answers 410 for a deleted account; a PUT is also re-checked after it has written.
+const gate = {
+  store: accountStore,
+  writes: (request) => request.method !== 'GET',
+  onError: mapCosmosError,
+  respond: json,
+  afterwards: finishAbandonedDeletions,
+}
+
+const handler = requireAuth(withAccountGate(gate, async (request, context, auth) => {
+  const { userId, tokenIat, mayReplace } = auth
   try {
     if (request.method === 'GET') {
       const doc = await readProfile(userId)
@@ -63,6 +85,8 @@ const handler = requireAuth(async (request, context, { userId }) => {
       body && typeof body.updatedAt === 'string' ? body.updatedAt : new Date().toISOString()
 
     const existing = await readProfile(userId)
+    // This request outlived an account deletion; the gate answers 410.
+    if (existing && !(await mayReplace(existing))) return json(410, {})
     const nextVersion = (existing && Number.isFinite(existing.version) ? existing.version : 0) + 1
     const doc = {
       id: userId,
@@ -71,18 +95,14 @@ const handler = requireAuth(async (request, context, { userId }) => {
       updatedAt,
       version: nextVersion,
       serverUpdatedAt: new Date().toISOString(),
+      tokenIat,
     }
     const { resource } = await profileContainer().items.upsert(doc)
     return json(200, { profile: toClientProfile(resource || doc) })
   } catch (err) {
-    if (err instanceof CosmosConfigError) {
-      context.error(err.message)
-      return json(500, { error: 'Sync storage is not configured on the server.' })
-    }
-    context.error('Profile request failed', err)
-    return json(500, { error: 'Could not read or write the profile.' })
+    return mapCosmosError(err, context)
   }
-})
+}))
 
 app.http('profile', {
   methods: ['GET', 'PUT'],

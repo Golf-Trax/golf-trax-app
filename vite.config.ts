@@ -9,8 +9,45 @@ const { version } = JSON.parse(
   readFileSync(path.resolve(__dirname, './package.json'), 'utf-8'),
 ) as { version: string }
 
+/**
+ * Builds other than the website, selected with `--mode`. Their environment is fixed
+ * here and overrides the shell and any .env file, so a developer's GolfCourseAPI
+ * key can never be inlined into an app that ships.
+ */
+const PACKAGED: Record<string, { outDir: string; env: Record<string, string> } | undefined> = {
+  // The web app inside the App Store and Google Play apps (docs/MOBILE.md).
+  native: {
+    outDir: 'dist-native',
+    env: {
+      // Public values; keep in step with .github/workflows/azure-static-web-apps.yml.
+      VITE_AUTH0_DOMAIN: 'auth.golftrax.app',
+      VITE_AUTH0_CLIENT_ID: 'xRXVIPCv3eOMp3Frv2gsmrqFciRolSY0',
+      VITE_AUTH0_AUDIENCE: 'https://api.golftrax.app',
+    },
+  },
+  // The real app plus `window.__gtHarness`, for the offline round tests (§8).
+  harness: {
+    outDir: 'dist-harness',
+    env: { VITE_AUTH0_DOMAIN: '', VITE_AUTH0_CLIENT_ID: '', VITE_AUTH0_AUDIENCE: '' },
+  },
+}
+
+/** Apply a packaged build's environment before Vite reads it. */
+function fixedEnv(mode: string) {
+  const packaged = PACKAGED[mode]
+  if (packaged) {
+    Object.assign(process.env, packaged.env, {
+      VITE_GOLF_API_KEY: '',
+      VITE_GOLF_API_BASE_URL: '',
+      VITE_GA_MEASUREMENT_ID: '',
+    })
+  }
+  return packaged
+}
+
 // https://vite.dev/config/
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
+  build: { outDir: fixedEnv(mode)?.outDir ?? 'dist' },
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),
@@ -26,10 +63,13 @@ export default defineConfig({
   // Node-native tests (`node --test`), which vitest must not try to run.
   test: {
     include: ['src/**/*.{test,spec}.{ts,tsx}'],
+    setupFiles: ['src/test/setup.ts'],
   },
   plugins: [
     react(),
     VitePWA({
+      // No service worker or install manifest inside a packaged app.
+      disable: mode in PACKAGED,
       registerType: 'autoUpdate',
       // We register the SW ourselves (src/pwa/registerServiceWorker.ts) so we
       // can trigger update checks on foreground/interval — essential for pinned
@@ -110,4 +150,4 @@ export default defineConfig({
       },
     }),
   ],
-})
+}))

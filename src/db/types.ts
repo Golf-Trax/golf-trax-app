@@ -33,6 +33,11 @@ export interface CachedCourse extends ApiCourse {
    * tee boxes, so we don't re-fetch it on every open. Local-only bookkeeping.
    */
   hydrated?: boolean
+  /**
+   * When each of these accounts last played here (empty if unknown), set aside
+   * while somebody else uses the device. Never shown or exported: `courseHistory.ts`.
+   */
+  heldFor?: Record<string, string>
 }
 
 /**
@@ -57,6 +62,14 @@ export interface HoleEntry {
    * Left undefined when putts weren't entered (GIR "not tracked" for that hole).
    */
   gir?: boolean
+}
+
+/** The parts of a round two devices can each change: its scores and its note. */
+export interface ServerCard {
+  holes: Pick<HoleEntry, 'holeNumber' | 'score' | 'putts' | 'fairwayHit'>[]
+  notes?: string
+  /** A push went unanswered, so the server may since have held something newer. */
+  unsure?: 1
 }
 
 export interface Round {
@@ -90,14 +103,22 @@ export interface Round {
    */
   dirty?: 0 | 1
   /**
+   * The server wouldn't take the last edit, so it is no longer queued (`dirty: 0`)
+   * but exists only here, and the golfer is told so. Absent once the server takes
+   * the round, or its own newer copy replaces it. Local-only; never sent.
+   */
+  refused?: 1
+  /**
    * Tombstone marker: ISO timestamp of a soft delete. Every read path excludes
    * rounds with `deletedAt` set (PHASE2.md §11.10); backups keep them.
    */
   deletedAt?: string
   /**
-   * `'local'` for rounds created before/without sign-in; the `userId` once the
-   * round belongs to an account. Drives the logout rule (§11.5): on logout we
-   * clear rounds whose `owner` is a userId and keep `owner === 'local'`.
+   * Whose round this is: the `userId` signed in when it was made, or `'local'`
+   * if nobody was, until the first account to sign in adopts it. Drives the
+   * logout rule (§11.5): on logout we clear rounds whose `owner` is a userId and
+   * keep `owner === 'local'`. It does NOT mean the server has the round; only
+   * `version` says that (`hasUnsaved`).
    */
   owner?: 'local' | string
   /** Last server-stamped version seen — the LWW input + compare-and-clear key. */
@@ -112,18 +133,18 @@ export interface Round {
    */
   restored?: 1
   /**
-   * The server would not accept this round as it is, so it exists only on this
-   * device and the golfer is told so. Cleared when a push is accepted.
-   * Local-only; never sent.
-   */
-  refused?: 1
-  /**
    * A mark (see `sentMark`) of each copy pushed without an accepted reply yet.
    * Lets a pull recognise our own write (lost reply) instead of treating it as
    * another device's edit. Older rows hold bare `updatedAt` values. Local-only;
    * never sent.
    */
   sent?: string[]
+  /**
+   * What the server last had of a round with unsent edits, so that a pull can
+   * tell which side changed each score and the note (`mergePull`). A clean round
+   * needs none: its card is that. Local-only; never sent, never read from a file.
+   */
+  base?: ServerCard
 }
 
 /** Local user profile. Single row, id === 'profile'. */
@@ -189,4 +210,20 @@ export interface ShareRecord {
   snapshot?: string
   /** Replaced links, kept because their revoke tokens exist nowhere else. */
   previous?: { shareId: string; revokeToken: string }[]
+}
+
+/**
+ * Small device-local facts: about the watch link, and who is signed in
+ * (`accountRepo.ts`, whose rows hold tokens). Never synced or backed up.
+ */
+export interface LinkState {
+  /** `'device'` (this install's op id), `'inbox:…'` (a message from a newer
+   * watch app, kept until an update can read it), `'gone:<roundId>'` (deleted),
+   * `'cleared:<roundId>'` (its owner, `value`, signed out) or `'revoke:<shareId>'` (a share
+   * link still to be taken down; `value` is its revoke token). */
+  id: string
+  value: string
+  at: number
+  /** Who was signed in when an `inbox:` message arrived. */
+  owner?: string
 }

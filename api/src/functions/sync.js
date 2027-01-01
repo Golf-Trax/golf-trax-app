@@ -5,6 +5,9 @@ const { json } = require('../shared')
 const { requireAuth } = require('../auth')
 const { roundsContainer, CosmosConfigError } = require('../cosmos')
 const { validateRound } = require('../validate')
+const { accountStore } = require('../account-store')
+const { withAccountGate, MARKER_ID } = require('../account-delete')
+const { finishAbandonedDeletions } = require('../account-finish')
 const {
   decidePush,
   isCursorStale,
@@ -26,9 +29,10 @@ const {
 /** Strip Cosmos/system + server-internal fields before returning a round. */
 function toClientRound(doc) {
   const {
-    // dropped: userId, serverTs (pagination key), ttl, and Cosmos-managed
+    // dropped: userId, tokenIat (account deletion), serverTs (pagination key), ttl, and Cosmos-managed
     // _rid/_self/_etag/_attachments/_ts
     userId,
+    tokenIat,
     serverTs,
     ttl,
     _rid,
@@ -50,9 +54,23 @@ function mapCosmosError(err, context) {
   return json(500, { error: 'Sync failed.' })
 }
 
+/** 410 for a deleted account; a push is also re-checked after it has written. */
+const gated = (writes, handler) =>
+  withAccountGate(
+    {
+      store: accountStore,
+      writes: () => writes,
+      onError: mapCosmosError,
+      respond: json,
+      afterwards: finishAbandonedDeletions,
+    },
+    handler,
+  )
+
 // --- POST /api/sync/push -------------------------------------------------
 
-const pushHandler = requireAuth(async (request, context, { userId }) => {
+const pushHandler = requireAuth(gated(true, async (request, context, auth) => {
+  const { userId, tokenIat, isLeftover, mayReplace } = auth
   let body
   try {
     body = await request.json()
@@ -70,8 +88,9 @@ const pushHandler = requireAuth(async (request, context, { userId }) => {
   try {
     for (const raw of rounds) {
       const clean = validateRound(raw)
-      if (!clean) {
-        // Structurally invalid — never stored; reported so the client can drop it.
+      if (!clean || clean.id === MARKER_ID) {
+        // Structurally invalid, or the reserved marker id — never stored;
+        // reported so the client can drop it.
         results.push({ id: raw && raw.id, accepted: false, invalid: true })
         continue
       }
@@ -87,7 +106,15 @@ const pushHandler = requireAuth(async (request, context, { userId }) => {
         if (err.code !== 404) throw err
       }
 
-      const decision = decidePush({ version: base, deletedAt: clean.deletedAt }, stored)
+      // This request outlived an account deletion and the round now belongs to
+      // the person's new account. Stop; the gate answers 410.
+      if (stored && !(await mayReplace(stored))) break
+
+      // What a deleted account left behind doesn't count, but is still the
+      // document the write below has to replace.
+      const counted = stored && isLeftover(stored) ? null : stored
+
+      const decision = decidePush({ version: base, deletedAt: clean.deletedAt }, counted)
       if (!decision.accepted) {
         results.push({
           id: clean.id,
@@ -100,7 +127,7 @@ const pushHandler = requireAuth(async (request, context, { userId }) => {
 
       // An idempotent re-delete (version unchanged) is already stored — skip the
       // write so we don't churn serverTs and re-broadcast an unchanged tombstone.
-      const isNoop = stored && decision.version === versionOf(stored)
+      const isNoop = counted && decision.version === versionOf(counted)
       if (isNoop) {
         results.push({
           id: clean.id,
@@ -125,6 +152,7 @@ const pushHandler = requireAuth(async (request, context, { userId }) => {
         version: decision.version,
         serverUpdatedAt,
         serverTs,
+        tokenIat,
       }
       // Tombstones self-GC 90 days after the server accepts them (§11.3), not
       // after `deletedAt`: a delete pushed late must still reach other devices.
@@ -167,11 +195,11 @@ const pushHandler = requireAuth(async (request, context, { userId }) => {
   }
 
   return json(200, { results })
-})
+}))
 
 // --- GET /api/sync/pull --------------------------------------------------
 
-const pullHandler = requireAuth(async (request, context, { userId }) => {
+const pullHandler = requireAuth(gated(false, async (request, context, { userId, isLeftover }) => {
   const since = Math.max(0, parseInt(request.query.get('since') || '0', 10) || 0)
   const sinceId = request.query.get('sinceId') || ''
   const limitParam = parseInt(request.query.get('limit') || '', 10)
@@ -215,7 +243,7 @@ const pullHandler = requireAuth(async (request, context, { userId }) => {
       .items.query(query, { partitionKey: userId })
       .fetchAll()
 
-    const rounds = resources.map(toClientRound)
+    const rounds = resources.filter((doc) => !isLeftover(doc)).map(toClientRound)
     const last = resources[resources.length - 1]
     const maxTs = last ? last.serverTs : since
     const maxId = last ? last.id : sinceId
@@ -224,7 +252,7 @@ const pullHandler = requireAuth(async (request, context, { userId }) => {
   } catch (err) {
     return mapCosmosError(err, context)
   }
-})
+}))
 
 app.http('sync-push', {
   methods: ['POST'],

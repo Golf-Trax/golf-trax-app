@@ -1,9 +1,12 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
+import { isDate } from '@/domain/dates'
+import { NO_DATE } from '@/domain/history'
 import { getCompletedRounds } from '@/db/roundsRepo'
 import { saveRoundFinal } from '@/db/unsaved'
 import { useActiveRound } from '@/store/activeRound'
+import { ConflictNotice } from '@/features/round-entry/ConflictNotice'
 import { triggerSync } from '@/sync/controller'
 import { trackEvent } from '@/analytics/gtag'
 import { computeTotals, ROUND_LENGTH_LABEL } from '@/domain/round'
@@ -29,7 +32,7 @@ export function RoundSummaryPage() {
   const { roundId } = useParams<{ roundId: string }>()
   // Same in-memory copy as the entry screen, so hole edits show instantly and
   // the two screens can never disagree.
-  const { load, patchHole, ...active } = useActiveRound()
+  const { load, patchHole, conflicts, unsaved, ...active } = useActiveRound()
   const round = active.roundId === roundId ? active.round : null
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
@@ -91,12 +94,14 @@ export function RoundSummaryPage() {
   const highlight = shareable && history ? shareHighlight(round, history) : null
   const vsParLabel =
     totals.vsPar === 0 ? 'E' : totals.vsPar > 0 ? `+${totals.vsPar}` : `${totals.vsPar}`
-  const playedDate = new Intl.DateTimeFormat(undefined, {
-    weekday: 'short',
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  }).format(new Date(round.date))
+  const playedDate = isDate(round.date)
+    ? new Intl.DateTimeFormat(undefined, {
+        weekday: 'short',
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      }).format(new Date(round.date))
+    : NO_DATE
 
   async function handleSave() {
     if (!round) return
@@ -175,6 +180,15 @@ export function RoundSummaryPage() {
             : `${totals.holesEntered} of ${totals.holesTotal} holes entered`}
         </p>
       </div>
+
+      {unsaved.length > 0 && (
+        <p role="alert" className="mt-4 rounded-lg bg-red-600 px-3 py-2 text-sm font-semibold text-white">
+          {unsaved.length === 1 ? `Hole ${unsaved[0]} was` : `Holes ${unsaved.join(', ')} were`} not saved.
+          Enter {unsaved.length === 1 ? 'it' : 'them'} again.
+        </p>
+      )}
+
+      <ConflictNotice roundId={round.id} conflicts={conflicts} />
 
       {round.refused && (
         <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">

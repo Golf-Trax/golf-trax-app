@@ -1,0 +1,37 @@
+name: iOS project
+description: Build the web app, generate the Xcode project and create the simulators
+inputs:
+  api-origin:
+    description: VITE_API_ORIGIN
+  client-id:
+    description: VITE_AUTH0_NATIVE_CLIENT_ID
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 24 # the Capacitor CLI's minimum
+        cache: npm
+    - name: Install dependencies
+      shell: bash
+      run: |
+        npm ci &
+        brew install xcodegen
+        wait $! # fails if npm did
+      env:
+        PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1
+    - name: Build the web app
+      shell: bash
+      run: npm run build:native
+      env:
+        VITE_API_ORIGIN: ${{ inputs.api-origin }}
+        VITE_AUTH0_NATIVE_CLIENT_ID: ${{ inputs.client-id }}
+    # Generate first: Capacitor reads the generated project.
+    - name: Generate the Xcode project
+      shell: bash
+      run: |
+        xcodegen generate --spec ios/project.yml --project ios/App
+        npx cap sync ios
+    - name: Create paired simulators
+      shell: bash # with pipefail
+      run: python3 ios/scripts/simulators.py | tee -a "$GITHUB_ENV"

@@ -1,0 +1,259 @@
+name: iOS
+
+# Mac minutes cost far more than Linux ones in a private repository. There, the Mac jobs run
+# only on a pull request labelled 'mac-tests', or when this workflow is started by hand.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+    paths:
+      - ios/**
+      - conformance/**
+      - src/**
+      - package.json
+      - capacitor.config.ts
+      - android/scorecore/**
+      - scripts/watch-parity.py
+      - .github/workflows/ios.yml
+      - .github/actions/ios-project/**
+  workflow_dispatch:
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  score-core:
+    name: Score core (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Linux too: the package promises it, and the test harness runs its CLI there.
+        os: ${{ fromJSON((!github.event.repository.private || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'mac-tests')) && '["xcode-27", "ubuntu-24.04"]' || '["ubuntu-24.04"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift --version
+      - run: swift test --package-path ios/ScoreCore
+
+      # The watch's scoring as a Linux program, for the offline round tests. Static, so it
+      # runs where Swift isn't installed.
+      - name: Build the command-line watch
+        if: runner.os == 'Linux'
+        run: |
+          build=(swift build -c release --static-swift-stdlib --package-path ios/ScoreCore --product scorecore)
+          "${build[@]}"
+          mkdir -p ios/build/cli
+          cp "$("${build[@]}" --show-bin-path)/scorecore" ios/build/cli/scorecore
+          ldd ios/build/cli/scorecore
+          python3 ios/scripts/smoke-cli.py ios/build/cli/scorecore
+
+      - name: Upload the command-line watch
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: scorecore-swift-linux
+          path: ios/build/cli/scorecore
+          if-no-files-found: error
+          retention-days: 14
+
+  watch-parity:
+    name: Both watch cores behave the same
+    needs: score-core
+    # The upload is what this needs, not the macOS tests.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: scorecore-swift-linux
+          path: swift-cli
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+          cache-dependency-path: android/scorecore/*.kts
+      - run: android/gradlew -p android/scorecore installDist
+      # The time limit allows for a private repository's two-core machines: about 75 a minute.
+      # New sequences on every run; a failure prints its seed, and posts the shortest
+      # sequence that shows it on the check itself.
+      - name: Random sequences against Swift and Kotlin
+        run: |
+          chmod +x swift-cli/scorecore
+          python3 scripts/watch-parity.py swift-cli/scorecore \
+            android/scorecore/build/install/scorecore/bin/scorecore \
+            --sequences 600 --at-least 200 --seconds 240 --shrink-seconds 45 --out parity-failure.json
+      - uses: actions/upload-artifact@v4
+        if: ${{ failure() }}
+        with:
+          name: watch-parity-failure
+          path: parity-failure.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  apps:
+    name: iPhone and Watch apps
+    # Capacitor 9 needs Xcode 27, which macos-latest does not have yet.
+    runs-on: xcode-27
+    if: ${{ !github.event.repository.private || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'mac-tests') }}
+    timeout-minutes: 40
+    env:
+      DERIVED: ${{ github.workspace }}/ios/build
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/ios-project
+        with:
+          api-origin: ${{ vars.VITE_API_ORIGIN }}
+          client-id: ${{ vars.VITE_AUTH0_NATIVE_CLIENT_ID }}
+
+      - name: Build and test the iPhone app, with its watch app inside
+        shell: bash
+        run: |
+          xcodebuild test -project ios/App/App.xcodeproj -scheme App \
+            -destination "platform=iOS Simulator,id=$PHONE" \
+            -derivedDataPath "$DERIVED" -resultBundlePath ios/build/App.xcresult \
+            CODE_SIGNING_ALLOWED=NO | xcbeautify --renderer github-actions
+
+      - name: Pack the apps for the pictures
+        run: |
+          tar -czf apps.tgz -C "$DERIVED/Build/Products" \
+            Debug-iphonesimulator/App.app Debug-watchsimulator/GolfTraxWatch.app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-simulator-apps
+          path: apps.tgz
+          retention-days: 3
+
+      # Left running, they hold up the end of the job for a quarter of an hour.
+      - name: Shut the simulators down
+        if: ${{ always() }}
+        timeout-minutes: 3
+        run: xcrun simctl shutdown all || true
+
+      - name: Upload test results
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-test-results
+          path: ios/build/*.xcresult
+          retention-days: 7
+
+  watch-touch:
+    name: Touch tests on the watch
+    runs-on: xcode-27
+    if: ${{ !github.event.repository.private || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'mac-tests') }}
+    timeout-minutes: 40
+    env:
+      DERIVED: ${{ github.workspace }}/ios/build
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/ios-project
+
+      # Before the watch is on: compiling beside it has frozen the whole machine.
+      - name: Build the tests
+        timeout-minutes: 15
+        run: |
+          mkdir -p ios/build
+          xcodebuild build-for-testing -project ios/App/App.xcodeproj -scheme GolfTraxWatch \
+            -destination "platform=watchOS Simulator,id=$WATCH_SMALL" \
+            -derivedDataPath "$DERIVED" CODE_SIGNING_ALLOWED=NO -quiet
+
+      # Xcode starts it too, but doesn't wait: the watch then refuses the tests as "Busy".
+      - name: Start the watch
+        timeout-minutes: 12
+        run: |
+          xcrun simctl boot "$WATCH_SMALL"
+          xcrun simctl bootstatus "$WATCH_SMALL" -b
+          sleep 20
+
+      # On the smallest watch, where touches are hardest. Raw output: it has the cell sizes.
+      # Into a file, not a pipe: the watch stays on afterwards with a hold on the output, and
+      # a pipe would wait for it for ever. For the same reason the step has its own stop.
+      - name: Touch the watch app
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          log=ios/build/watch-tests.log
+          xcodebuild test-without-building -project ios/App/App.xcodeproj -scheme GolfTraxWatch \
+            -destination "platform=watchOS Simulator,id=$WATCH_SMALL" \
+            -derivedDataPath "$DERIVED" -resultBundlePath ios/build/Watch.xcresult \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 180 \
+            -maximum-test-execution-time-allowance 180 \
+            CODE_SIGNING_ALLOWED=NO > "$log" 2>&1 < /dev/null &
+          tests=$!
+          for _ in $(seq 1 60); do
+            kill -0 $tests 2> /dev/null || break
+            sleep 10
+          done
+          if kill -0 $tests 2> /dev/null; then
+            echo "error: the tests were still running after 10 minutes" >> "$log"
+            kill -9 $tests
+          fi
+          status=0
+          wait $tests || status=$?
+          cat "$log"
+          exit $status
+
+      # The check then shows what failed, without the full log or the result bundle.
+      - name: Summarise
+        if: ${{ !cancelled() }}
+        run: python3 ios/scripts/annotate.py "Watch touch tests" ios/build/watch-tests.log
+
+      - name: Shut the simulators down
+        if: ${{ always() }}
+        timeout-minutes: 3
+        run: xcrun simctl shutdown all || true
+
+      - name: Upload test results
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-watch-test-results
+          path: ios/build/*.xcresult
+          retention-days: 7
+
+  # One simulator a runner: each takes minutes to start.
+  pictures:
+    name: Pictures (${{ matrix.device }})
+    needs: apps
+    runs-on: xcode-27
+    if: ${{ !github.event.repository.private || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'mac-tests') }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        device: [phone, small, large]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ios-simulator-apps
+      - name: Take them
+        shell: bash
+        run: |
+          mkdir -p products ios/build
+          tar -xzf apps.tgz -C products
+          python3 ios/scripts/simulators.py > devices.env
+          set -a; . ./devices.env; set +a
+          ios/scripts/screenshots.sh ${{ matrix.device }} products ios/build/screenshots 2>&1 |
+            tee ios/build/screenshots.log
+      - name: Summarise
+        if: ${{ failure() }}
+        run: python3 ios/scripts/annotate.py "Pictures" ios/build/screenshots.log
+      - name: Shut the simulators down
+        if: ${{ always() }}
+        timeout-minutes: 3
+        run: xcrun simctl shutdown all || true
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: ios-screenshots-${{ matrix.device }}
+          path: ios/build/screenshots/
+          if-no-files-found: warn
+          retention-days: 14

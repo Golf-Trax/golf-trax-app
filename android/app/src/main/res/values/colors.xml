@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- fairway-800 and slate-50, as in public/icon.svg and the web app. -->
+    <color name="brand">#166534</color>
+    <color name="page">#F8FAFC</color>
+</resources>

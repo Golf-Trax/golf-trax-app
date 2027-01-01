@@ -13,15 +13,19 @@
  * value up to the always-mounted `AuthContext.Provider`, so the router never
  * remounts (which would flick the LCP element and defeat the point).
  *
- * Offline tolerance (§4): the client caches into localStorage and uses refresh
+ * Offline tolerance (§4): the client caches into IndexedDB and uses refresh
  * tokens, so a signed-in session survives reloads, and {@link AuthValue.getToken}
  * resolves to null (rather than throwing) when a token can't be obtained
  * offline — the caller treats that as "sync paused".
  */
-import { useEffect } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Auth0Provider, useAuth0 } from '@auth0/auth0-react'
+import { mustAskForEmail } from '@/db/accountRepo'
+import { createAuth0Cache, isReturnFromAuth0 } from './auth0Cache'
 import type { SyncConfig } from './authConfig'
 import type { AuthValue } from './authContext'
+import { followAccount } from './followAccount'
+import { readToken } from './webSession'
 
 /**
  * Lives inside {@link Auth0Provider} (so `useAuth0` works) but renders nothing —
@@ -31,6 +35,18 @@ import type { AuthValue } from './authContext'
  */
 function AuthReporter({ onValue }: { onValue: (value: AuthValue) => void }) {
   const a0 = useAuth0()
+  const [needsSignIn, setNeedsSignIn] = useState(false)
+
+  const page = { isLoading: a0.isLoading, userId: a0.user?.sub ?? null }
+  const shownNow = useRef(page)
+  shownNow.current = page
+  const follower = useRef<ReturnType<typeof followAccount> | null>(null)
+  useEffect(() => {
+    follower.current = followAccount(() => shownNow.current)
+    return () => follower.current?.stop()
+  }, [])
+  useEffect(() => follower.current?.check(), [page.isLoading, page.userId])
+
   useEffect(() => {
     onValue({
       isConfigured: true,
@@ -38,19 +54,29 @@ function AuthReporter({ onValue }: { onValue: (value: AuthValue) => void }) {
       isAuthenticated: a0.isAuthenticated,
       userId: a0.user?.sub ?? null,
       email: a0.user?.email ?? null,
-      login: () => void a0.loginWithRedirect(),
+      login: () =>
+        void (async () => {
+          // Auth0 may still hold a browser session for whoever signed out here.
+          if (await mustAskForEmail()) {
+            await a0.loginWithRedirect({ authorizationParams: { prompt: 'login' } })
+          } else if (needsSignIn) {
+            await a0.loginWithRedirect({ authorizationParams: { login_hint: a0.user?.email } })
+          } else {
+            await a0.loginWithRedirect()
+          }
+        })().catch((err) => console.error('Could not open the sign-in page', err)),
+      // Auth0's sign-out page can't load offline, and the browser would leave the
+      // app for an error. This device's sign-out doesn't depend on it.
       logout: () =>
-        void a0.logout({ logoutParams: { returnTo: window.location.origin } }),
-      getToken: async () => {
-        try {
-          return await a0.getAccessTokenSilently()
-        } catch {
-          // No network / expired refresh → "sync paused", never a thrown error.
-          return null
-        }
-      },
+        navigator.onLine
+          ? a0.logout({ logoutParams: { returnTo: window.location.origin } })
+          : a0.logout({ openUrl: false }),
+      endSession: () => a0.logout({ openUrl: false }),
+      needsSignIn: a0.isAuthenticated && needsSignIn,
+      // No network / expired refresh → "sync paused", never a thrown error.
+      getToken: () => readToken(() => a0.getAccessTokenSilently(), setNeedsSignIn),
     })
-  }, [a0, onValue])
+  }, [a0, needsSignIn, onValue])
   return null
 }
 
@@ -61,6 +87,7 @@ export default function Auth0Root({
   config: SyncConfig
   onValue: (value: AuthValue) => void
 }) {
+  const [cache] = useState(() => createAuth0Cache(isReturnFromAuth0(window.location.search)))
   return (
     <Auth0Provider
       domain={config.domain}
@@ -69,7 +96,7 @@ export default function Auth0Root({
         redirect_uri: window.location.origin,
         audience: config.audience,
       }}
-      cacheLocation="localstorage"
+      cache={cache}
       useRefreshTokens
     >
       <AuthReporter onValue={onValue} />

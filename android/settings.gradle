@@ -1,0 +1,16 @@
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
+rootProject.name = 'GolfTrax'
+
+include ':app'
+include ':scorecore'
+include ':wear'
+
+// Written by `npx cap sync android`.
+apply from: 'capacitor.settings.gradle'

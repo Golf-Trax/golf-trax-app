@@ -5,9 +5,12 @@ import { db } from '@/db/db'
 import type { Round } from '@/db/types'
 import { decidePush, isCursorStale, versionOf } from '@/domain/sync'
 import { sync, prepareMerge, clearAccountRounds, reapTombstones } from './syncClient'
+import { checkSignOut, completeSignOut } from './signOut'
+import { signOutWarning } from '@/features/settings/signOutWarning'
+import { signInAs } from '@/test/account'
 import { updateHolesInRound } from '@/db/roundsRepo'
 import { setSyncUser } from './syncState'
-import { clearForSignOut, clearSyncContext } from './controller'
+import { clearSyncContext } from './controller'
 import { useSyncStore } from './syncStore'
 import { importBackup } from '@/db/backup'
 import { parseBackup } from '@/domain/backup'
@@ -26,6 +29,22 @@ const getToken = async () => 'test-token'
 // A fixed "now". Seeded serverTs must be realistic epoch ms near this — a tiny
 // value (e.g. 1000) looks >90 days old to the cursor and spuriously resyncs.
 const NOW_MS = Date.parse('2026-07-28T00:00:00.000Z')
+
+/**
+ * Clear as a sign-out that asked nothing would: not while the account holds
+ * anything the cloud lacks, unless the golfer chose to discard it.
+ */
+const signOutClear = ({ discardUnsynced = false } = {}) =>
+  clearAccountRounds(undefined, { keepIfUnsaved: !discardUnsynced })
+
+/** What the Settings screen does on "Sign out": 0 if signed out, else what it asks about. */
+async function clearForSignOut(token: typeof getToken, userId: string): Promise<number> {
+  const account = { userId, getToken: token, endSession: async () => {} }
+  const check = (await checkSignOut(account))!
+  if (signOutWarning(check, false)) return check.unsaved
+  await completeSignOut(account, () => {}, { keepIfUnsaved: true })
+  return 0
+}
 
 // --- in-memory server (mirrors api/src/functions/sync.js) ----------------
 
@@ -507,7 +526,7 @@ describe('a rejected round is never lost', () => {
 
   it('survives sign-out', async () => {
     await quarantine()
-    await clearAccountRounds()
+    await signOutClear()
     expect((await db.rounds.get('bad'))?.notes).toBe('only copy')
   })
 
@@ -521,15 +540,16 @@ describe('a rejected round is never lost', () => {
   it('stays with its account: sign-out warns, and keeps it unless told to discard', async () => {
     await quarantine()
     expect(await db.rounds.get('bad')).toMatchObject({ owner: USER, dirty: 0 })
-    expect(await clearAccountRounds()).toBe(1)
+    expect(await signOutClear()).toBe(1)
     expect(await db.rounds.get('bad')).toBeDefined()
-    expect(await clearAccountRounds({ discardUnsynced: true })).toBe(0)
+    expect(await signOutClear({ discardUnsynced: true })).toBe(0)
     expect(await db.rounds.get('bad')).toBeUndefined()
   })
 
   it('is never uploaded into another account', async () => {
     await quarantine()
     await prepareMerge()
+    await signInAs('auth0|someone-else')
     await sync(getToken, 'auth0|someone-else')
     expect(server.docs.get('bad')?.notes).not.toBe('only copy')
     expect(await db.rounds.get('bad')).toMatchObject({ owner: USER, notes: 'only copy' })
@@ -537,8 +557,11 @@ describe('a rejected round is never lost', () => {
 
   it('is offered again when its account signs back in', async () => {
     await quarantine()
-    await prepareMerge()
-    await sync(getToken, USER)
+    // Signing in opens the app afresh; what this page was refused is forgotten.
+    vi.resetModules()
+    const next = await import('./syncClient')
+    await next.prepareMerge(USER)
+    await next.sync(getToken, USER)
     expect(server.docs.get('bad')?.notes).toBe('only copy')
   })
 
@@ -764,14 +787,14 @@ describe('sign-out never silently destroys unpushed data (§11.5)', () => {
       round({ id: 'clean', owner: USER, version: 1, dirty: 0 }),
       round({ id: 'edited', owner: USER, version: 1, dirty: 1, notes: 'only here' }),
     ])
-    expect(await clearAccountRounds()).toBe(1)
+    expect(await signOutClear()).toBe(1)
     expect((await db.rounds.get('edited'))?.notes).toBe('only here')
     expect(await db.rounds.get('clean')).toBeDefined()
   })
 
   it('discards them once the golfer has chosen to', async () => {
     await db.rounds.add(round({ id: 'edited', owner: USER, version: 1, dirty: 1 }))
-    expect(await clearAccountRounds({ discardUnsynced: true })).toBe(0)
+    expect(await signOutClear({ discardUnsynced: true })).toBe(0)
     expect(await db.rounds.count()).toBe(0)
   })
 })
@@ -872,6 +895,7 @@ describe('conflicting and re-sent edits lose nothing', () => {
 
   it('never pushes one account’s unpushed rounds into another', async () => {
     await db.rounds.add(round({ id: 'alice', owner: 'auth0|alice', version: 1, dirty: 1 }))
+    await signInAs('auth0|bob')
     await sync(getToken, 'auth0|bob')
     expect(server.docs.has('alice')).toBe(false)
     expect((await db.rounds.get('alice'))?.owner).toBe('auth0|alice')
@@ -926,8 +950,9 @@ describe('faults found by multi-device simulation', () => {
     }) as unknown as typeof fetch
     await sync(getToken, USER)
     // Sign-out must now treat it as this account's unsynced round.
-    expect(await clearAccountRounds()).toBe(1)
+    expect(await signOutClear()).toBe(1)
     installFetch(server)
+    await signInAs('auth0|someone-else')
     await sync(getToken, 'auth0|someone-else')
     expect(server.docs.has('r1')).toBe(false)
   })
@@ -936,7 +961,8 @@ describe('faults found by multi-device simulation', () => {
     await setSyncUser(USER)
     await db.rounds.add(round({ status: 'draft' }))
     await finalizeRound('r1')
-    expect(await clearAccountRounds()).toBe(1)
+    expect(await signOutClear()).toBe(1)
+    await signInAs('auth0|someone-else')
     await sync(getToken, 'auth0|someone-else')
     expect(server.docs.has('r1')).toBe(false)
   })

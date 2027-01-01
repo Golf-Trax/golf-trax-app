@@ -3,6 +3,7 @@ import 'fake-indexeddb/auto'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { db } from './db'
 import { exportBackup, importBackup } from './backup'
+import { signInAs } from '@/test/account'
 import { deleteRound, getRound, getCompletedRounds } from './roundsRepo'
 import { parseBackup, type BackupData } from '@/domain/backup'
 import type { CachedCourse, Round } from './types'
@@ -37,7 +38,7 @@ const data = (d: Partial<BackupData>): BackupData => ({
 })
 
 beforeEach(async () => {
-  await Promise.all([db.rounds.clear(), db.courses.clear(), db.profile.clear(), db.syncState.clear()])
+  await Promise.all([db.rounds.clear(), db.courses.clear(), db.profile.clear(), db.syncState.clear(), db.linkState.clear()])
 })
 
 describe('importBackup never replaces newer data', () => {
@@ -83,6 +84,8 @@ describe('importBackup never replaces newer data', () => {
   })
 
   it('brings back a synced-and-deleted round under a new id, once', async () => {
+    // A round of an account is only here while that account is (PHASE2.md §11.5).
+    await signInAs('auth0|a')
     await db.rounds.add(round({ version: 1, owner: 'auth0|a' }))
     const backup = await exportBackup()
     await deleteRound('r1')

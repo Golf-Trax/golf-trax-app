@@ -6,8 +6,9 @@
  *  - rounds:  all rounds including in-progress drafts, keyed by uuid.
  *  - profile: single local profile row.
  */
-import Dexie, { type EntityTable } from 'dexie'
-import type { CachedCourse, Round, Profile, SyncState, ShareRecord } from './types'
+import Dexie, { type EntityTable, type Table } from 'dexie'
+import type { CachedCourse, LinkState, Round, Profile, SyncState, ShareRecord } from './types'
+import type { ScoreOp } from '@/domain/scoreOps'
 
 export class GolfTraxDB extends Dexie {
   courses!: EntityTable<CachedCourse, 'id'>
@@ -15,9 +16,14 @@ export class GolfTraxDB extends Dexie {
   profile!: EntityTable<Profile, 'id'>
   syncState!: EntityTable<SyncState, 'id'>
   shares!: EntityTable<ShareRecord, 'id'>
+  /** Keyed by [round+id]: base op ids repeat across rounds. */
+  scoreOps!: Table<ScoreOp, [string, string]>
+  linkState!: EntityTable<LinkState, 'id'>
 
   constructor() {
-    super('golftrax')
+    // Strict: a score reported saved has been flushed, so it survives a battery
+    // dying a moment later. The default lets the OS hold it in memory.
+    super('golftrax', { chromeTransactionDurability: 'strict' })
     // Only indexed fields are listed; non-indexed fields still persist.
     this.version(1).stores({
       courses: 'id, lastPlayedDate',
@@ -84,6 +90,18 @@ export class GolfTraxDB extends Dexie {
       profile: 'id',
       syncState: 'id',
       shares: 'id, createdAt',
+    })
+    // v5: `scoreOps` — the phone/watch operation log that `Round.holes` is a view
+    // of (docs/MOBILE.md) — and `linkState`. Existing rounds need no backfill:
+    // `explainRound` derives their ops on first use. Device-local; never synced.
+    this.version(5).stores({
+      courses: 'id, lastPlayedDate',
+      rounds: 'id, status, date, courseId, dirty, deletedAt',
+      profile: 'id',
+      syncState: 'id',
+      shares: 'id, createdAt',
+      scoreOps: '[round+id], round',
+      linkState: 'id',
     })
   }
 }

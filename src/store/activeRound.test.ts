@@ -6,6 +6,8 @@ import { importBackup } from '@/db/backup'
 import { deleteRound, finalizeRound, updateHolesInRound, updateRoundNotes } from '@/db/roundsRepo'
 import type { Round } from '@/db/types'
 import { recoverUnsaved, saveNotes, stashUnsaved } from '@/db/unsaved'
+import { VECTOR_SEED } from '@/domain/scoreVectors'
+import { roundFromSeed } from '@/domain/watchLink'
 import { useActiveRound } from './activeRound'
 
 /**
@@ -165,18 +167,50 @@ describe('a refresh before the write commits', () => {
       setItem: (k: string, v: string) => items.set(k, v),
       removeItem: (k: string) => items.delete(k),
     })
-    // Neither write lands, as when the page unloads first.
+    // Neither write lands, as when the page unloads first. Each is one transaction.
     const never = () => new Promise(() => {}) as never
-    const holeWrite = vi.spyOn(db, 'transaction').mockImplementationOnce(never)
-    const notesWrite = vi.spyOn(db.rounds, 'update').mockImplementationOnce(never)
+    const writes = vi
+      .spyOn(db, 'transaction')
+      .mockImplementationOnce(never)
+      .mockImplementationOnce(never)
     tap(0, 4)
     saveNotes(ID, 'windy', '')
     stashUnsaved() // what `pagehide` does
-    holeWrite.mockRestore()
-    notesWrite.mockRestore()
+    writes.mockRestore()
     await recoverUnsaved()
     expect(await row()).toMatchObject({ notes: 'windy', totalScore: 4 })
     expect(items.size).toBe(0)
     vi.unstubAllGlobals()
+  })
+})
+
+describe('a write that fails', () => {
+  beforeEach(async () => {
+    await Promise.all([db.rounds.clear(), db.scoreOps.clear()])
+    useActiveRound.getState().clear()
+    await db.rounds.add(roundFromSeed(VECTOR_SEED, new Date().toISOString()))
+    await useActiveRound.getState().load(VECTOR_SEED.id)
+  })
+
+  it('names a hole that was not saved until that hole is, whatever else is saved', async () => {
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const broken = vi.spyOn(db.scoreOps, 'bulkPut').mockRejectedValueOnce(new Error('disk full'))
+    const { patchHole } = useActiveRound.getState()
+    const first = VECTOR_SEED.holes[0].holeNumber
+
+    patchHole(0, { score: 5 })
+    await vi.waitFor(() => expect(useActiveRound.getState().unsaved).toEqual([first]))
+    broken.mockRestore()
+
+    patchHole(1, { score: 4 })
+    await vi.waitFor(async () =>
+      expect((await db.rounds.get(VECTOR_SEED.id))?.holes[1].score).toBe(4),
+    )
+    expect(useActiveRound.getState().unsaved).toEqual([first])
+
+    patchHole(0, { score: 5 })
+    await vi.waitFor(() => expect(useActiveRound.getState().unsaved).toEqual([]))
+    expect((await db.rounds.get(VECTOR_SEED.id))?.holes[0].score).toBe(5)
+    quiet.mockRestore()
   })
 })

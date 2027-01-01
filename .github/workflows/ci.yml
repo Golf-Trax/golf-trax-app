@@ -40,9 +40,13 @@ jobs:
       - name: Unit tests (Vitest)
         run: npm test
 
-      # The api/ workspace has its own Node-native suite (node --test, no deps),
+      # The api/ workspace has its own packages, which the account-deletion tests
+      # load for real, and its own Node-native suite (node --test),
       # including the parity guard that keeps api/src/sync-core.js in sync with
       # src/domain/sync.ts. Vitest deliberately excludes api/, so run it here.
+      - name: Install API dependencies
+        run: npm ci --prefix api
+
       - name: API unit tests (node --test)
         run: npm test --prefix api
 

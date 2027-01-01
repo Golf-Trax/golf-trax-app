@@ -1,5 +1,5 @@
 import { lazy, Suspense, type ReactElement } from 'react'
-import { createBrowserRouter } from 'react-router-dom'
+import { createBrowserRouter, createMemoryRouter } from 'react-router-dom'
 import { AppLayout } from '@/components/AppLayout'
 import { HomePage } from '@/features/home/HomePage'
 import { RoundEntryPage } from '@/features/round-entry/RoundEntryPage'
@@ -7,6 +7,7 @@ import { RoundSummaryPage } from '@/features/round-summary/RoundSummaryPage'
 import { LazyFallback } from '@/components/LazyFallback'
 import { LazyRouteError } from '@/components/LazyRouteError'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
+import { ResumeDeletion } from '@/features/legal/ResumeDeletion'
 import { isChunkLoadError } from '@/components/isChunkLoadError'
 
 // Code-split the round-start + peripheral routes so their code doesn't bloat the
@@ -60,6 +61,16 @@ const StatsPage = lazy(() =>
 const SharedRoundPage = lazy(() =>
   import('@/features/share/SharedRoundPage').then((m) => ({ default: m.SharedRoundPage })),
 )
+// Public pages the stores link to; also opened from inside the apps.
+const PrivacyPage = lazy(() =>
+  import('@/features/legal/PrivacyPage').then((m) => ({ default: m.PrivacyPage })),
+)
+const DeleteAccountPage = lazy(() =>
+  import('@/features/legal/DeleteAccountPage').then((m) => ({ default: m.DeleteAccountPage })),
+)
+const SupportPage = lazy(() =>
+  import('@/features/legal/SupportPage').then((m) => ({ default: m.SupportPage })),
+)
 
 /**
  * Wrap a lazily-loaded route element in a per-route-keyed error boundary +
@@ -95,10 +106,18 @@ function lazyRoute(id: string, element: ReactElement): ReactElement {
  * safety net, but a named rule is what reliably collapses the id and keeps the
  * GA reports readable.
  */
-export const router = createBrowserRouter([
+// The try-it page (src/demo) runs the app in a frame that owns no URLs.
+const createRouter =
+  import.meta.env.MODE === 'demo' ? createMemoryRouter : createBrowserRouter
+
+export const router = createRouter([
   {
     path: '/',
-    element: <AppLayout />,
+    element: (
+      <ResumeDeletion>
+        <AppLayout />
+      </ResumeDeletion>
+    ),
     children: [
       // `handle.screen` marks the three tab routes for AppLayout's persistent
       // AppHeader (see TabHandle there) — omit it on any route that should
@@ -122,6 +141,9 @@ export const router = createBrowserRouter([
   },
   { path: '/round/:roundId', element: <RoundEntryPage /> },
   { path: '/round/:roundId/summary', element: <RoundSummaryPage /> },
+  { path: '/privacy', element: lazyRoute('privacy', <PrivacyPage />) },
+  { path: '/delete-account', element: lazyRoute('delete-account', <DeleteAccountPage />) },
+  { path: '/support', element: lazyRoute('support', <SupportPage />) },
   // Normally served by the backend, not here — see SharedRoundPage for what this
   // route does and does not rescue.
   { path: '/r/:shareId', element: lazyRoute('shared-round', <SharedRoundPage />) },

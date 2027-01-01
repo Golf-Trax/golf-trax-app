@@ -10,6 +10,7 @@ import { getCompletedRounds } from '@/db/roundsRepo'
 import { getShareForRound, saveShare } from '@/db/sharesRepo'
 import { createShare, ShareError } from '@/api/shareApi'
 import { trackEvent } from '@/analytics/gtag'
+import { isNative } from '@/native/platform'
 
 export type ShareState =
   | { kind: 'idle' }
@@ -132,7 +133,7 @@ export async function shareLink(
   url: string,
   // Passed in rather than re-read: an await here could cost the tap's user
   // activation, which navigator.share requires.
-  highlightKind: HighlightKind | 'none',
+  highlightKind: HighlightKind | 'none' = 'none',
 ): Promise<'shared' | 'copied' | 'dismissed' | 'failed'> {
   // Non-identifying dimensions only — no round/course ids reach GA (mirrors
   // the rule at the round_started / round_completed call sites).
@@ -144,7 +145,17 @@ export async function shareLink(
       highlight_kind: highlightKind,
     })
 
-  if (typeof navigator !== 'undefined' && navigator.share) {
+  if (import.meta.env.MODE === 'native' && isNative()) {
+    try {
+      const { shareLinkNatively } = await import('@/native/share')
+      const title = shareTitle(round)
+      const result = await shareLinkNatively({ title, text: title, url })
+      if (result === 'shared') track('native')
+      return result
+    } catch {
+      // Fall through to the clipboard, as below.
+    }
+  } else if (typeof navigator !== 'undefined' && navigator.share) {
     try {
       await navigator.share({ title: shareTitle(round), text: shareTitle(round), url })
       track('native')

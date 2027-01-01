@@ -1,0 +1,241 @@
+name: Android
+
+on:
+  pull_request:
+    paths:
+      - 'android/**'
+      - 'conformance/**'
+      - 'src/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'capacitor.config.ts'
+      - 'vite.config.ts'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  scorecore:
+    name: Score core (Kotlin)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+          cache-dependency-path: android/scorecore/*.kts
+      # Built on its own, the way the offline round tests build it.
+      - run: android/gradlew -p android/scorecore test installDist
+      # The watch tests read the watch's journal with it.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scorecore
+          path: android/scorecore/build/install/scorecore
+          if-no-files-found: error
+          retention-days: 1
+
+  build:
+    name: Phone and watch apps
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24 # the Capacitor CLI's minimum
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+          cache-dependency-path: |
+            android/*.gradle
+            android/*/build.gradle*
+            android/gradle/wrapper/gradle-wrapper.properties
+      - run: npm ci
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1
+      - name: Build the web app for the phone
+        run: npm run build:native
+        env:
+          # The build must ignore a key left in the environment.
+          VITE_GOLF_API_KEY: must-not-ship
+          VITE_API_ORIGIN: ${{ vars.VITE_API_ORIGIN }}
+          VITE_AUTH0_NATIVE_CLIENT_ID: ${{ vars.VITE_AUTH0_NATIVE_CLIENT_ID }}
+      - name: No API key in the build
+        run: '! grep -r must-not-ship dist-native'
+      - run: npx cap sync android
+      - name: The committed Capacitor files are current
+        run: git diff --exit-code -- android
+      - name: Unit tests, lint and debug builds
+        working-directory: android
+        run: >-
+          ./gradlew --continue
+          :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+          :wear:testDebugUnitTest :wear:lintDebug :wear:assembleDebug
+      - name: The shrunk phone build also compiles
+        working-directory: android
+        run: ./gradlew :app:assembleRelease :wear:assembleRelease
+      - name: The stand-in phone for tests is not in the watch app that ships
+        run: |
+          set -euo pipefail
+          aapt2=$(ls -d "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)
+          mentions() {
+            unzip -p "$1" 'classes*.dex' > contents.bin || return
+            "$aapt2" dump xmltree --file AndroidManifest.xml "$1" >> contents.bin || return
+            { grep -a -o TestPhoneReceiver contents.bin || true; } | wc -l
+          }
+          # The debug build has it, which shows that this check can find it.
+          debug=$(mentions android/wear/build/outputs/apk/debug/wear-debug.apk)
+          release=$(mentions android/wear/build/outputs/apk/release/wear-release-unsigned.apk)
+          echo "Mentions: debug $debug, release $release"
+          [ "$debug" -gt 0 ] && [ "$release" -eq 0 ]
+      - name: Native libraries suit phones with 16 KB memory pages
+        run: |
+          set -euo pipefail
+          phone=android/app/build/outputs/apk/debug/app-debug.apk
+          watch=android/wear/build/outputs/apk/debug/wear-debug.apk
+          if unzip -Z1 "$phone" | grep '\.so$'; then
+            echo '::error::The phone app is meant to have no native libraries'
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/so"
+          unzip -qo "$watch" -d "$RUNNER_TEMP/so"
+          find "$RUNNER_TEMP/so" -name '*.so' -path '*64*' | while read -r so; do
+            readelf -lW "$so" | awk '$1 == "LOAD" { print $NF }' | while read -r align; do
+              echo "$align $so"
+              [ $((align)) -ge 16384 ]
+            done
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apks
+          path: |
+            android/app/build/outputs/apk/debug/app-debug.apk
+            android/wear/build/outputs/apk/debug/wear-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: reports
+          path: |
+            android/*/build/reports
+          retention-days: 7
+
+  power-cut:
+    name: Phone emulator (power cut, screenshots)
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      PHONE_IMAGE: system-images;android-36;google_apis;x86_64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: apks
+          path: apks
+      - name: Let this user use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install the emulator and create the phone
+        run: |
+          set -euo pipefail
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          # `yes` fails once the installer stops reading, which pipefail would report.
+          { yes 2>/dev/null || true; } | "$tools/sdkmanager" --install emulator platform-tools "$PHONE_IMAGE" > install.txt || { tail -50 install.txt; exit 1; }
+          # avdmanager and the emulator can otherwise disagree on where devices live.
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          echo no | "$tools/avdmanager" create avd --force -n phone -k "$PHONE_IMAGE" -d pixel_6
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+      - name: Play a round through two power cuts and a lost database
+        timeout-minutes: 25
+        run: node android/e2e/power-cut.mjs phone "$(find apks -name app-debug.apk)" screenshots
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: screenshots
+          path: screenshots
+          retention-days: 14
+
+  watch:
+    name: Watch emulator (${{ matrix.test }}, ${{ matrix.size }} round${{ matrix.text && ', largest text' }})
+    needs: [scorecore, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The smallest round watch, 192 dp, has the least room and the smallest targets.
+          - { test: power-cut, size: small }
+          - { test: screens, size: small }
+          - { test: screens, size: large }
+          # Beyond the largest text size Wear OS offers, 1.24.
+          - { test: screens, size: small, text: 1.3 }
+          - { test: screens, size: large, text: 1.3 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: apks
+          path: apks
+      - uses: actions/download-artifact@v4
+        with:
+          name: scorecore
+          path: scorecore
+      - name: Let this user use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install the emulator and create the watch
+        run: |
+          set -euo pipefail
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          # The newest Wear OS image on offer; its package name has varied by release.
+          "$tools/sdkmanager" --list > packages.txt
+          wear=$(grep -oE 'system-images;android-[0-9]+(\.[0-9]+)?;android-wear(-signed)?;x86_64' packages.txt | sort -uV | tail -1)
+          echo "Watch image: $wear"
+          # `yes` fails once the installer stops reading, which pipefail would report.
+          { yes 2>/dev/null || true; } | "$tools/sdkmanager" --install emulator platform-tools "$wear" > install.txt || { tail -50 install.txt; exit 1; }
+          # avdmanager and the emulator can otherwise disagree on where devices live.
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          echo no | "$tools/avdmanager" create avd --force -n watch -k "$wear" -d wearos_${{ matrix.size }}_round
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+      - name: Touch the real app
+        timeout-minutes: 35
+        run: node android/e2e/watch.mjs ${{ matrix.test }} watch "$(find apks -name wear-debug.apk)" screenshots
+        env:
+          SCORECORE: ${{ github.workspace }}/scorecore
+          FONT_SCALE: ${{ matrix.text }}
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: watch-${{ matrix.test }}-${{ matrix.size }}${{ matrix.text && '-largest-text' }}
+          path: screenshots
+          if-no-files-found: ignore
+          retention-days: 14

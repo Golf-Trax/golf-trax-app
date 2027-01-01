@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { db } from '@/db/db'
+import { countCourses } from '@/db/coursesRepo'
 import { countRounds } from '@/db/roundsRepo'
-import { exportBackup, importBackup, type ImportResult } from '@/db/backup'
+import { exportBackup, importBackup } from '@/db/backup'
 import {
   BackupError,
   backupFilename,
@@ -14,7 +15,10 @@ import { useActiveRound } from '@/store/activeRound'
 import { triggerSync } from '@/sync/controller'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { DownloadIcon, SpinnerIcon, UploadIcon } from '@/components/icons'
+import { nativePlatform } from '@/native/platform'
 import { AccountSection } from './AccountSection'
+import { saveTextFile } from './saveTextFile'
+import { importMessage } from './importMessage'
 
 /** A staged import awaiting user confirmation (parsed but not yet written). */
 interface PendingImport {
@@ -37,20 +41,6 @@ const PROTECTION_TEXT: Record<StorageProtection, string> = {
   unsupported: 'This browser can’t promise to keep GolfTrax data. Keep a backup.',
 }
 
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
-
-/** Says what an import did, including what it deliberately left alone. */
-function importSummary(r: ImportResult): string {
-  const restored = [plural(r.rounds, 'round')]
-  if (r.courses) restored.push(plural(r.courses, 'course'))
-  const parts = [`Restored ${restored.join(' and ')}.`]
-  if (r.keptNewer) {
-    parts.push(`Kept ${plural(r.keptNewer, 'newer or saved round')} already on this device.`)
-  }
-  if (r.unchanged) parts.push(`${plural(r.unchanged, 'round')} already up to date.`)
-  return parts.join(' ')
-}
-
 /**
  * Settings — currently the home for local-data backup. Because the MVP stores
  * everything on-device, an export/import pair is the only protection against a
@@ -59,7 +49,7 @@ function importSummary(r: ImportResult): string {
  */
 export function SettingsPage() {
   const roundCount = useLiveQuery(() => countRounds(), [])
-  const courseCount = useLiveQuery(() => db.courses.count(), [])
+  const courseCount = useLiveQuery(() => countCourses(), [])
 
   const [status, setStatus] = useState<Status>({ kind: 'idle' })
   const [pending, setPending] = useState<PendingImport | null>(null)
@@ -81,19 +71,21 @@ export function SettingsPage() {
     setStatus({ kind: 'working' })
     try {
       const backup = await exportBackup()
-      const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' })
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = backupFilename(backup.exportedAt)
-      document.body.appendChild(a)
-      a.click()
-      a.remove()
-      URL.revokeObjectURL(url)
+      const result = await saveTextFile(
+        backupFilename(backup.exportedAt),
+        JSON.stringify(backup, null, 2),
+      )
+      if (result === 'dismissed') {
+        setStatus({ kind: 'idle' })
+        return
+      }
       const total = backup.data.rounds.filter((r) => !r.deletedAt).length
       setStatus({
         kind: 'success',
-        message: `Exported ${total} ${total === 1 ? 'round' : 'rounds'} to a backup file.`,
+        message:
+          result === 'shared'
+            ? `Backup of ${total} ${total === 1 ? 'round' : 'rounds'} passed to the app you chose. Check that it’s there.`
+            : `Exported ${total} ${total === 1 ? 'round' : 'rounds'} to a backup file.`,
       })
     } catch {
       setStatus({ kind: 'error', message: 'Something went wrong creating the backup.' })
@@ -127,12 +119,11 @@ export function SettingsPage() {
     setPending(null)
     try {
       const result = await importBackup(data)
-      // A draft held in memory would otherwise auto-save over the restored copy.
+      // Drop the copy held in memory, so the restored one is read afresh.
       useActiveRound.getState().clear()
       triggerSync()
-      const skippedTotal = skipped.courses + skipped.rounds
-      const suffix = skippedTotal ? ` (${skippedTotal} unreadable record(s) skipped)` : ''
-      setStatus({ kind: 'success', message: `${importSummary(result)}${suffix}` })
+      const message = importMessage(result, skipped.courses + skipped.rounds)
+      setStatus({ kind: 'success', message })
     } catch {
       setStatus({ kind: 'error', message: 'Something went wrong importing the backup.' })
     }
@@ -190,7 +181,9 @@ export function SettingsPage() {
           <input
             ref={fileInputRef}
             type="file"
-            accept="application/json,.json"
+            // Android greys out a backup whose app doesn't label it as JSON (mail and
+            // cloud drives often don't), so show every file there; parseBackup checks it.
+            accept={nativePlatform() === 'android' ? undefined : 'application/json,.json'}
             className="sr-only"
             onChange={handleFileChosen}
             aria-hidden
@@ -220,7 +213,7 @@ export function SettingsPage() {
         </p>
       </section>
 
-      {protection && (
+      {protection && !nativePlatform() && (
         <section
           aria-labelledby="storage-heading"
           className="mt-4 rounded-2xl border border-slate-200 p-4"
@@ -234,7 +227,15 @@ export function SettingsPage() {
 
       <AccountSection />
 
-      <p className="mt-8 text-center text-xs text-slate-400">Version {__APP_VERSION__}</p>
+      <p className="mt-8 flex justify-center gap-6 text-sm">
+        <Link to="/support" className="inline-flex h-11 items-center text-slate-600 underline">
+          Support
+        </Link>
+        <Link to="/privacy" className="inline-flex h-11 items-center text-slate-600 underline">
+          Privacy policy
+        </Link>
+      </p>
+      <p className="mt-2 text-center text-xs text-slate-400">Version {__APP_VERSION__}</p>
 
       {pending && (
         <ConfirmDialog

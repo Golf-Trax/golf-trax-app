@@ -102,6 +102,122 @@ SWA EasyAuth, keeping the backend issuer-agnostic (§1.4).
 | `AUTH0_DOMAIN` | the Auth0 domain (no scheme) — live value `auth.golftrax.app`; must match `VITE_AUTH0_DOMAIN` |
 | `AUTH0_AUDIENCE` | must match `VITE_AUTH0_AUDIENCE` |
 
+### Account deletion settings
+
+In-app account deletion (`DELETE /api/account`) also removes the user's sign-in
+from Auth0. That takes a second Auth0 application, allowed to do that one thing.
+**Until all three settings below exist, deletion answers 503 and deletes
+nothing**; the rest of the app is unaffected.
+
+1. Auth0 dashboard → **Applications → Applications → Create Application**. Name
+   it `GolfTrax account deletion`, choose **Machine to Machine Applications**,
+   and create it.
+2. When asked which API to authorize, choose **Auth0 Management API**. In the
+   permission list tick **only `delete:users`**, then **Authorize**. Don't
+   "select all": this secret can delete users, and should be able to do nothing
+   more.
+3. On the new application's **Settings** tab, copy the **Client ID** and
+   **Client Secret**.
+4. Find the tenant's own domain: **Applications → APIs → Auth0 Management API**.
+   Its identifier is `https://<tenant domain>/api/v2/`. For the live tenant the
+   domain is `dev-t2f04o583lwuw2ii.us.auth0.com`. **Do not use
+   `auth.golftrax.app` here**: the Management API's audience is always the
+   tenant's own domain, and asking for it under the custom domain is refused.
+   `AUTH0_DOMAIN` stays on the custom domain; the two settings differ on purpose.
+5. Add the three settings to the Static Web App, either in the Azure portal
+   (**Static Web App → Environment variables → Production**) or with:
+
+   ```bash
+   az staticwebapp appsettings set \
+     --name golftrax --resource-group golftrax-rg \
+     --setting-names \
+       AUTH0_MGMT_DOMAIN=dev-t2f04o583lwuw2ii.us.auth0.com \
+       AUTH0_MGMT_CLIENT_ID=<client-id> \
+       AUTH0_MGMT_CLIENT_SECRET=<client-secret>
+   ```
+
+   The secret belongs only there. It must never be a `VITE_*` variable, which
+   would publish it in the app, and never be committed.
+6. Check the two Cosmos conditions deletion relies on:
+
+   ```bash
+   # Must print -1. Otherwise the deletion marker never expires.
+   az cosmosdb sql container show --account-name golftrax-cosmos \
+     --resource-group golftrax-rg --database-name golftrax --name rounds \
+     --query "resource.defaultTtl" -o tsv
+
+   # Must print Session (Azure's default), BoundedStaleness or Strong. With a
+   # weaker level Cosmos refuses the deletion check, and ALL sync fails.
+   az cosmosdb show --name golftrax-cosmos --resource-group golftrax-rg \
+     --query "consistencyPolicy.defaultConsistencyLevel" -o tsv
+   ```
+
+   **Check the second one before deploying this version**, because sync and
+   profile requests depend on it whether or not anyone deletes an account.
+7. Test with a throwaway account: sign in, save a round, delete the account in
+   the app. Then look in Auth0 → **User Management → Users**: the user is gone.
+
+| App setting | Value |
+| --- | --- |
+| `AUTH0_MGMT_DOMAIN` | the tenant's own domain (no scheme), **not** the custom domain |
+| `AUTH0_MGMT_CLIENT_ID` | the Machine to Machine application's Client ID |
+| `AUTH0_MGMT_CLIENT_SECRET` | its Client Secret |
+
+**What deletion does.** In order: writes a deletion marker, deletes every synced
+round (deleted ones included), deletes the profile, deletes the Auth0 user,
+sets the marker to expire, then checks once more for rounds that arrived late. If
+a step fails the app gets a 502 and the same request again finishes the job. If
+nobody retries, the server finishes it by itself: at most once an hour per server
+process, a sync or profile request from any user also completes deletions that
+have sat unfinished for 15 minutes. Repeating a finished deletion answers 200 with
+`alreadyDeleted: true`. A function log line starting `Account deletion`
+names the failed step; it contains no user id and no secret.
+
+**The marker.** One document per deleted account in the `rounds` container, id
+`account-deletion-marker`, holding the user id it is filed under, a type, a state
+and, once finished, `completedAt` (epoch seconds). While the deletion is
+unfinished every sync and profile request answers 410, and the marker has no
+expiry, because until the Auth0 user is gone another phone can keep renewing its
+sign-in, and a marker that lapsed would let it upload the data again. That is a
+deliberate choice of "the data cannot come back" over a fixed time limit; the
+automatic finishing above is what keeps the unfinished state short. Once finished:
+
+- Sign-ins from before `completedAt` still get 410, so another phone cannot
+  upload the old rounds again.
+- **Someone who signs up again is let in**, even if Auth0 gives them the same
+  user id. Their access token was issued (`iat`) after `completedAt`, which no
+  old session can achieve, since its refresh token went with the old user.
+- The marker expires after 31 days: an API access token can be set to live for
+  at most 30 days, plus a day for clock differences.
+
+Each synced round and profile also stores `tokenIat`, the issue time of the
+sign-in token that wrote it. That is how clean-up after a deletion tells old data
+from a returning user's. It is never sent to the app.
+
+Privacy wording should say that the account identifier and the time of deletion
+are kept for 31 days after the deletion is complete, only to stop the data coming
+back.
+
+To see deletions still unfinished, run the query below. It should be empty within
+hours as long as anyone is using sync. Entries that stay mean the automatic
+finishing keeps failing: look for `Account deletion still unfinished` in the
+function log, most likely a changed or revoked `AUTH0_MGMT_*` setting. **Don't
+remove those settings while this query returns anything.**
+
+```sql
+SELECT c.userId FROM c WHERE c.type = 'account-deletion' AND c.state = 'pending'
+```
+
+**What it does not delete.** Public share cards (`/r/...`) are anonymous: the
+server stores no link from a share to an account, so it cannot find them. The
+app revokes the ones it holds revoke tokens for, and must do that before it
+clears its local data. A link made on another device stays up unless it is
+revoked from that device. Cosmos's own backups also keep deleted documents until
+they age out under the account's backup policy.
+
+**Preview environments** use the production settings, so deleting an account on
+a pull request preview deletes the real one.
+
 ## 2. Cosmos DB — serverless account
 
 Two containers, both partitioned by `/userId` (PHASE2.md §5.1):
@@ -136,7 +252,8 @@ az cosmosdb sql container create \
 
 > `--ttl -1` turns the TTL feature **on** for the container without expiring
 > live documents; only tombstones carry a positive per-item `ttl`, so live
-> rounds never expire while deleted ones GC after 90 days.
+> rounds never expire while deleted ones GC after 90 days. Account deletion
+> relies on it too: its marker lives in `rounds` because `profile` has no TTL.
 
 The `rounds-index.json` referenced above keeps the default indexing and adds the
 composite index `pull` needs for its `ORDER BY c.serverTs ASC, c.id ASC` (a total
@@ -193,6 +310,9 @@ az staticwebapp appsettings set \
     COSMOS_KEY=<primary-key> \
     COSMOS_DATABASE=golftrax
 ```
+
+The three `AUTH0_MGMT_*` settings are covered under
+[Account deletion settings](#account-deletion-settings).
 
 For local proxy-mode dev, copy the same values into
 `api/local.settings.json` (see `api/local.settings.json.example`).

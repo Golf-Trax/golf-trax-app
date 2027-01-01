@@ -31,6 +31,8 @@ stub('../src/cosmos', {
   CosmosConfigError: class extends Error {},
   roundsContainer: () => ({
     items: { query: () => ({ fetchAll: async () => ({ resources: [] }) }) },
+    // No account-deletion marker.
+    item: () => ({ read: async () => ({}) }),
   }),
 })
 require('../src/functions/sync')

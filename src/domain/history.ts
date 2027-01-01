@@ -3,6 +3,9 @@
  * and formatting a round's date. `now` is passed in so this stays testable.
  */
 import type { Round } from '@/db/types'
+import { isDate } from './dates'
+
+export const NO_DATE = 'No date'
 
 export interface RoundGroup {
   key: string
@@ -21,6 +24,7 @@ function startOfDay(d: Date): Date {
  * Order over time: This week → Last week → This month → "Month Year".
  */
 export function bucketFor(dateISO: string, now: Date): { key: string; label: string } {
+  if (!isDate(dateISO)) return { key: 'undated', label: NO_DATE }
   const d = new Date(dateISO)
   const today = startOfDay(now)
 
@@ -63,6 +67,7 @@ export function groupRoundsByDate(rounds: Round[], now: Date): RoundGroup[] {
 
 /** Short date for a round card ("Jul 27", or "Jul 27, 2025" for other years). */
 export function formatRoundDate(dateISO: string, now: Date): string {
+  if (!isDate(dateISO)) return NO_DATE
   const d = new Date(dateISO)
   const sameYear = d.getFullYear() === now.getFullYear()
   return new Intl.DateTimeFormat(

@@ -73,6 +73,11 @@ describe('buildHoles', () => {
     expect(holes[0].holeNumber).toBe(1)
     expect(holes).toHaveLength(9)
   })
+  it('fills in a stroke index or length the course data lacks', () => {
+    const tee = tee18()
+    tee.holes[2] = { par: 4 } as ApiTeeBox['holes'][number]
+    expect(buildHoles(tee, 'front9')[2]).toEqual({ holeNumber: 3, par: 4, handicap: 3, yardage: 0 })
+  })
 })
 
 describe('deriveGir', () => {

@@ -16,7 +16,10 @@
  * for a synchronous write.
  */
 import { db } from './db'
+import { accountReady, accountSettled } from './accountRepo'
 import { finalizeRound, updateHolesInRound, updateRoundNotes } from './roundsRepo'
+import { notifyScoresChanged } from './scoreRepo'
+import { isShown, viewerReady, VIEWER_TABLES } from './visibleRounds'
 import type { HoleEntry, Round } from './types'
 import { asCopy } from '@/domain/restore'
 import type { HolePatch } from '@/domain/round'
@@ -111,7 +114,7 @@ function prune(stash: Record<string, Edits>, id: string): void {
 }
 
 /**
- * Run `write`, keeping a copy of a saved round as it was if it held a value the
+ * Run `write`, then keep a copy of a saved round as it was if it held a value the
  * golfer never saw: sync can swap another device's version in between the screen
  * reading the round and the tap landing (PHASE2.md §11.2).
  */
@@ -120,20 +123,23 @@ async function keepingUnseen(
   unseen: (row: Round) => boolean,
   write: () => Promise<unknown>,
 ): Promise<void> {
-  // Both are requested in this same tick, and IndexedDB runs them in that order,
-  // so the read sees the row exactly as the write finds it.
-  const read = db.rounds.get(id)
-  const written = write()
-  const row = await read
+  // No wait once it is ready: writes then start in the order they were made.
+  if (!accountSettled()) await viewerReady()
+  // One transaction, so the read sees the row exactly as the write finds it.
+  const row = await db.transaction('rw', [...VIEWER_TABLES, db.scoreOps], async () => {
+    const found = await db.rounds.get(id)
+    await write()
+    return found
+  })
   // Drafts never sync, so nothing is swapped underneath them.
   if (row?.status === 'complete' && !row.deletedAt && unseen(row)) {
+    let copy = asCopy(row)
     await db.transaction('rw', db.rounds, async () => {
-      let copy = asCopy(row)
       while (await db.rounds.get(copy.id)) copy = asCopy(copy)
       await db.rounds.add(copy)
     })
+    notifyScoresChanged(copy.id)
   }
-  await written
 }
 
 /** Whether a field holds something none of `edits` started from or set. */
@@ -155,27 +161,48 @@ function holeUnseen(holes: HoleEntry[], edits: HoleEdit[]): boolean {
 }
 
 /**
- * Queue a hole edit and write it. Each write carries the whole backlog, so one
- * that failed is retried along with the next.
+ * Queue a hole edit and write it. Resolves false if it could not be saved: it is
+ * then dropped, for the golfer to enter again. Retrying it behind their back
+ * could replace a score the watch has recorded since.
  */
-export function saveHolePatch(id: string, change: HolePatch, before: Partial<HoleEntry>): void {
+export function saveHolePatch(
+  id: string,
+  change: HolePatch,
+  before: Partial<HoleEntry>,
+): Promise<boolean> {
   const edits = pending.get(id) ?? {}
-  const holes = [...(edits.holes ?? []), { ...change, before }]
+  const edit: HoleEdit = { ...change, before }
+  const holes = [...(edits.holes ?? []), edit]
   pending.set(id, { ...edits, holes })
   const drop = () =>
     settle(id, (e) => {
-      e.holes = e.holes?.filter((p) => !holes.includes(p))
+      e.holes = e.holes?.filter((p) => p !== edit)
     })
-  keepingUnseen(
+  /** Writes commit in order, so this one also overtakes older edits of its fields. */
+  const overtake = () => {
+    const fields = new Set(fieldsOf(edit).map((f) => f.id))
+    settle(id, (e) => {
+      const at = e.holes?.indexOf(edit) ?? -1
+      e.holes = e.holes?.filter(
+        (p, i) => i > at || (p !== edit && !fieldsOf(p).every((f) => fields.has(f.id))),
+      )
+    })
+  }
+  return keepingUnseen(
     id,
     (row) => holeUnseen(row.holes, holes),
-    () => updateHolesInRound(id, holes),
+    () => updateHolesInRound(id, [edit]),
   ).then(
     () => {
-      drop()
-      unstash(id, holes, false)
+      overtake()
+      unstash(id, [edit], false)
+      return true
     },
-    (err) => onFailure(id, err, drop),
+    async (err) => {
+      await onFailure(id, err, drop)
+      drop()
+      return false
+    },
   )
 }
 
@@ -316,24 +343,36 @@ export async function recoverUnsaved(): Promise<void> {
   if (typeof localStorage === 'undefined') return
   const stashed = Object.entries(readStash())
   if (stashed.length === 0) return
-  for (const [id, { holes, notes, notesWas, finalize }] of stashed) {
-    await db.transaction('rw', db.rounds, async () => {
-      const round = await db.rounds.get(id)
-      if (!round) return
-      const patches = replayable(round.holes, holes ?? [])
-      if (patches.length) await updateHolesInRound(id, patches)
-      const current = round.notes ?? ''
-      if (notes !== undefined && notes !== current && (notesWas ?? []).includes(current)) {
-        await updateRoundNotes(id, notes)
+  await accountReady()
+  const done: [string, Edits][] = []
+  for (const entry of stashed) {
+    const [id, { holes, notes, notesWas, finalize }] = entry
+    try {
+      const replayed = await db.transaction('rw', [...VIEWER_TABLES, db.scoreOps], async () => {
+        const round = await db.rounds.get(id)
+        if (!round || round.deletedAt) return true
+        // Waiting here for another account: kept for when they are back.
+        if (!(await isShown(round))) return false
+        const patches = replayable(round.holes, holes ?? [])
+        if (patches.length) await updateHolesInRound(id, patches)
+        const current = round.notes ?? ''
+        if (notes !== undefined && notes !== current && (notesWas ?? []).includes(current)) {
+          await updateRoundNotes(id, notes)
+        }
+        return true
+      })
+      if (!replayed) continue
+      // After the edits, so the saved round includes them.
+      if (finalize) {
+        const round = await db.rounds.get(id)
+        if (round?.status === 'draft' && !round.deletedAt) await finalizeRound(id)
       }
-    })
-    // After the edits, so the saved round includes them.
-    if (finalize) {
-      const round = await db.rounds.get(id)
-      if (round?.status === 'draft' && !round.deletedAt) await finalizeRound(id)
+      done.push(entry)
+    } catch (err) {
+      console.error('Failed to recover a round\u2019s unsaved edits', err)
     }
   }
-  forget(stashed)
+  forget(done)
 }
 
 /**

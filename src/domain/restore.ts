@@ -6,6 +6,7 @@
  * including rounds the golfer deleted. Sync bookkeeping (`version`, `owner`,
  * `serverUpdatedAt`) belongs to the device and is not rolled back by a backup.
  */
+import { baseBeforeEdit } from './serverCard'
 import type { CachedCourse, Profile, Round } from '@/db/types'
 import { hasTeeData } from './course'
 import { isManualCourseId, nextManualCourseId } from './manualCourse'
@@ -41,6 +42,7 @@ export function asCopy(round: Round): Round {
   delete copy.serverUpdatedAt
   delete copy.refused
   delete copy.sent
+  delete copy.base
   return copy
 }
 
@@ -148,6 +150,10 @@ function mergeLive(local: Round, incoming: Round, now: string): RoundMerge {
     const version = Math.max(local.version ?? 0, incoming.version ?? 0)
     if (version > 0) next.version = version
     else delete next.version
+    // A file from a later server write says nothing of what the server has now.
+    const base = (incoming.version ?? 0) > (local.version ?? 0) ? undefined : baseBeforeEdit(local)
+    if (base) next.base = base
+    else delete next.base
     next.serverUpdatedAt =
       (incoming.version ?? 0) > (local.version ?? 0)
         ? incoming.serverUpdatedAt
@@ -169,6 +175,8 @@ function mergeLive(local: Round, incoming: Round, now: string): RoundMerge {
     // `restored` yields to a newer server copy. Edits still waiting to be pushed
     // must not, so leave them to sync's usual keep-both rule.
     if (local.dirty !== 1) write.restored = 1
+    const base = baseBeforeEdit(local)
+    if (base) write.base = base
     return { outcome: 'updated', write }
   }
   const same = timeOf(incoming.updatedAt) === timeOf(local.updatedAt) && incoming.status === local.status
@@ -221,7 +229,8 @@ function keepBoth(incoming: Round, local: Round, displaced: boolean): boolean {
 
 /**
  * Decide what restoring `incoming` should do. `find` looks up the device's row
- * (live or tombstone) by id.
+ * (live or tombstone) by id. A `blocked` id belongs to somebody else: `find` must
+ * not return its row, and a copy passes on to the next id.
  *
  * Returns null for a tombstone in the backup: restoring never deletes, and a
  * round the backup itself records as deleted is not one to bring back.
@@ -230,11 +239,17 @@ export function mergeRound(
   incoming: Round,
   find: (id: string) => Round | undefined,
   now: string,
+  blocked: (id: string) => boolean = () => false,
 ): RoundMerge | null {
   if (incoming.deletedAt) return null
   let candidate: Round = { ...incoming }
   let displaced = false
   for (;;) {
+    if (blocked(candidate.id)) {
+      candidate = asRestoredCopy(candidate)
+      displaced = true
+      continue
+    }
     const local = find(candidate.id)
     if (!local) break
     if (local.deletedAt) {

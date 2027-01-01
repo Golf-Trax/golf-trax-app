@@ -157,10 +157,17 @@ Add sync bookkeeping without disturbing the existing tables:
     because **Dexie cannot index booleans**; the push query is
     `db.rounds.where('dirty').equals(1)`, so `dirty` is added to the index.
   - `deletedAt?: string` — tombstone.
-  - `owner: 'local' | string` — `'local'` for rounds created before/without
-    sign-in, or the `userId` once the round belongs to an account. This is what
-    makes the logout rule (§11.5) implementable: on logout we clear rounds whose
-    `owner` is a userId and keep `owner === 'local'` rounds.
+  - `owner: 'local' | string` — the `userId` signed in when the round was made,
+    draft or finished, on the phone, from a backup or from a watch. `'local'`
+    means nobody was signed in. This is what makes the logout rule (§11.5)
+    implementable: on logout we clear rounds whose `owner` is a userId and keep
+    `owner === 'local'` rounds. It does **not** say the server has the round;
+    only `version` does (`hasUnsaved` in `src/domain/sync.ts`).
+  - `refused?: 1` — the server rejected the last edit as malformed. It leaves the
+    push queue (`dirty = 0`) but is offered again once per page load, and counts as
+    unsaved at sign-out.
+  - `base?` — the scores and note the server last had, kept while a round has
+    unsent edits, so a pull can tell who changed what (docs/MOBILE.md §4).
   - `version?: number` / `serverUpdatedAt?: string` — the last server-stamped
     version seen, used for the compare-and-clear in §11.4 and as the LWW input.
   These fields are **not** sent to the UI as round data; they drive the sync
@@ -215,8 +222,8 @@ concurrent edit (§11.2).
     the next round-trip. Rejected records (stale base version) tell the client to
     pull and re-apply.
   - A structurally invalid round is reported `invalid` and not stored. The
-    client keeps it, marked `owner = 'local'` and `dirty = 0`, so that sign-out
-    and full resync cannot delete the only copy.
+    client keeps it with its account, marked `refused` and `dirty = 0`; a full
+    resync leaves it, and sign-out warns before removing it (§11.5).
 - `GET /api/sync/pull?since=<serverTs>&sinceId=<id>&limit=100&syncedAt=<ms>`
   - Returns the user's rounds ordered by `(serverTs, id)` with
     `(serverTs, id) > (since, sinceId)` (including tombstones), plus the new
@@ -250,8 +257,8 @@ cross-device recents.)
 First login on a device with existing local rounds:
 
 1. All local (`owner === 'local'`) completed rounds are marked `dirty` and
-   **pushed**; the server stamps them with the new `userId`, and on a successful
-   push the client rewrites their `owner` from `'local'` to the `userId` so they
+   **pushed**; the client rewrites their `owner` from `'local'` to the `userId`
+   just before sending, because a lost reply leaves the server holding them, so they
    are now account-owned (and thus subject to the logout rule, §11.5).
 2. Because ids are UUIDs, merging a device's history into a (possibly non-empty)
    account is collision-free — same-id rounds LWW-reconcile, new ids are added.
@@ -369,6 +376,12 @@ A server-authoritative version removes clock skew *and* the equal-timestamp tie
 (§11.2) in one move. (The pull cursor is server-side too — a server-stamped
 `serverTs`, §5.1a — so only winner-selection needed fixing.)
 
+**Except for unsent scores:** a newer pulled version no
+longer replaces a dirty local round that has a score log. The two are merged hole
+by hole and pushed again; see `docs/MOBILE.md` §4. Versions still decide whether a
+push is accepted, and everything but the scores still follows LWW. This is
+client-only, so `api/src/sync-core.js` has no counterpart.
+
 ### 11.2 Delete wins; equal versions are deterministic
 
 **Decision:** a tombstone beats a concurrent non-tombstone edit at the same or
@@ -381,6 +394,11 @@ differs from the winner (including a delete made elsewhere), it is kept as a
 copy under a new id (`{id}~1`, as in §11.13). Not copied: our own write whose
 reply was lost, an unpushed delete (it stays deleted), and a restored backup
 older than the server's copy (its note is kept if the server's has none).
+
+A round with a score log or a base is the exception when both copies are live and
+the server's is newer: scores and note merge against what the server last had
+(`mergePull`, docs/MOBILE.md §4), and no copy is made except to keep this device's
+note when both changed it. A restored backup still follows the rules above.
 
 Our own write is recognised by both its `updatedAt` and its content (`sentMark`
 in `domain/sync.ts`). The time alone is not enough: restoring a backup onto
@@ -416,6 +434,8 @@ longer has. Unpushed edits are never dropped.
 **Why:** without a TTL, `pull` payloads grow forever (rising RU cost). With a
 TTL but no resync rule, a long-offline device never learns of a delete and
 re-pushes the round as alive — delete resurrection. The resync rule closes that.
+Rounds the server hasn't taken (`dirty`) are kept through a resync and reconciled
+with whatever the pull from 0 returns.
 
 ### 11.4 Two races: compare-and-clear + transactional cursor
 
@@ -435,19 +455,111 @@ in 2b backfills existing rows to `'local'`). On logout, clear rounds where
 sign-in, account-adopted local rounds have their `owner` rewritten to the
 `userId` (§6.4).
 
+**A round belongs to whoever is signed in when it is made**, from that moment, not
+from its first upload. Otherwise one that never uploaded stays `'local'` through
+sign-out and is uploaded as the next person's. A round that arrives from a watch or
+a backup is made when it arrives. A draft begun with nobody signed in stays
+`'local'` until it is saved while someone is signed in, or pushed. Until then
+sign-out keeps it, and has no need to warn about it.
+
+**The device shows only the rounds of the person using it, and `'local'` ones.**
+Somebody can sign in without the last person signing out: from a second tab, or
+after a saved sign-in expires. Rounds the cloud has are then cleared. The others,
+unsaved or in progress, wait here. Until their owner signs in they are never shown,
+opened, changed, deleted, shared, counted, exported or overwritten by an import, and
+the watch is told nothing of them. Settings says only how many there are. A course
+played only in such a round is not listed as played, and a hand-entered one is not
+listed at all. That holds for rounds that were cleared or deleted too: what a course
+says of the earlier person is moved to its `heldFor` field, by account
+(`src/db/courseHistory.ts`), and is back when they sign in, even offline. An
+ordinary sign-out puts it back on the course, as it always was. The next person's sign-out or account deletion, erasing included,
+leaves the waiting rounds and any links to them alone.
+
+The rule is in `src/db/visibleRounds.ts`, and the repositories in `src/db` apply it.
+ESLint keeps screens from reading the database around them. Whose rounds are shown:
+
+| State of the device | Shown, besides `'local'` rounds |
+| --- | --- |
+| Signed in, online or not | That account's |
+| Sign-in expired, or not read yet | The same: the `account` row is still there |
+| No `account` row, but nobody signed out | The last account's |
+| No record of any account (a store app's rounds restored after its database was lost) | Those of the owner of the latest round, or nobody could see any |
+| After signing out or deleting the account | None. Settings still counts any that wait |
+
+Read unfiltered on purpose: sync, settling accounts, sign-out and deletion
+(`src/sync`), the vault, merging a watch's scores into a stored round, and the
+watch message's check that a round is still stored.
+
+If the owner deletes their account elsewhere and signs up again, they have a new id.
+The email kept in the `waiting:` row matches them to their rounds, which become
+`'local'`. Rounds of an account that nobody signs in to again wait for good.
+
+Two consequences, accepted:
+
+- A store app that loses its database also loses the record that somebody signed out.
+  A round that was waiting then shows again, as its owner's latest. Showing a round to
+  whoever holds the phone is better than hiding a golfer's own from them for good.
+- Deleting an account and keeping its rounds here makes them `'local'`. Like any
+  `'local'` round, they are shown to whoever uses the device, and go to the next
+  account that signs in. Erasing is the choice for a shared device.
+
+Limits:
+
+- Two accounts can have a round with the same id, both restored from one backup. A
+  pull never replaces another account's unsaved round, so the person pulling does not
+  see theirs on this device while that one waits. It is safe in their account. They
+  get it here the next time they sign in after the other has been saved and cleared,
+  since a change of account pulls everything again. An import leaves such rounds and
+  hand-entered courses out, and says how many.
+- Before this rule, an import kept the `owner` written in the file. Such a round,
+  marked as saved to some other account, looks exactly like one of theirs, so it is
+  cleared when the next person's sign-in is settled. The backup file still has it.
+- A hand-entered course nobody has a round on records no owner, so everybody sees it.
+
+Who is signed in is the `account` row in IndexedDB (`src/db/accountRepo.ts`), read in
+the transaction that stores the round, so it is right on an offline cold start.
+The tokens, the last account used and an unresolved deletion live beside it. All are
+on disk before the UI says signed in or out, and sign-out removes them in the same
+transaction as the rounds. localStorage did neither: an app killed within seconds of
+signing out came back signed in. What older versions left there is moved once; the
+`signInMoved` row stops a copy that reappears after a kill from being believed.
+
+The row is shared by every tab, and a tab can go on showing somebody who is no longer
+signed in. So a sync, or an account deletion, uses a token only if it is that
+account's (`src/sync/accountToken.ts`), and each of a sync's writes checks the row in
+its own transaction. A page's Auth0 cache serves only the person that page shows.
+
+Such a tab stops showing the earlier person's rounds as soon as the row changes, and
+reloads itself to show who is signed in (`src/auth/followAccount.ts`). A round started
+in it before then belongs to **whoever the row names**, the person now signed in, not
+the one whose name is still on the page. Signing out in it clears nothing.
+
+Old code can still sign somebody in through localStorage after the move (a tab left
+open, a rollback). That is accepted only if its token is newer than the last sign-in
+or sign-out here.
+
+Rounds that older versions stored as `'local'` while signed in are adopted in that
+move only if dated after the account's last token was issued. Older ones can't be
+told from rounds made before sign-in and stay `'local'`.
+
+Before clearing, sign-out tries to sync (10 s at most). If finished rounds still
+lack an upload, or a round is in progress, it says so and lets the user stay signed
+in. A deletion the cloud hasn't taken is reported as that: the round comes back. One
+it refused is offered again each session, like a refused edit. Syncing can't save a round in progress (§11.11); finishing it can.
+
 **Why put the field in 2b, not 2c:** the logout *behavior* is 2c, but the *field*
 must exist in the `version(2)` migration or we pay for a second migration later.
 
 A round also takes the account's `owner` as soon as it is pushed (the server may
 hold it even if no reply arrives) or saved while signed in, so another account
 never receives it. A round the server refuses stays with its account too, marked
-`refused`: sign-out counts it as unsynced, a full resync leaves it, and the next
-sign-in of that account offers it again. Only a round the server cannot hold (no `version`, never sent)
-is hard-deleted.
+`refused`: sign-out counts it as unsynced, a full resync leaves it, and it is
+offered again once per page load, including when that account next signs in. Only
+a round the server cannot hold (no `version`, never sent) is hard-deleted.
 
-Sign-out first pushes outstanding changes. If any cannot be pushed, nothing is
-deleted until the golfer chooses between staying signed in and discarding them.
-A push never includes another account's rounds.
+When sign-out had nothing to warn about, but something was saved while it was
+clearing, nothing is deleted and it asks again. A push never includes another
+account's rounds.
 
 ### 11.6 Profile syncs by the same LWW
 
@@ -529,6 +641,11 @@ holds everything it does, or a free id. The same applies to a backup's `~N` copy
 meeting a different one under that id, unless both have a server `version` (then
 they are one document). So restoring an old backup after editing a kept copy can
 add one more copy holding the old values; restoring it again adds nothing.
+
+Restoring while signed in gives the rounds to that account; a round written for
+another account loses its server facts first. Rounds and hand-entered courses that
+are waiting here for somebody else (§11.5) are left alone, and no copy takes their
+ids.
 
 A restore over unpushed edits does not mark the row `restored`, so those edits do
 not yield to a newer server copy. A restored round does not inherit the

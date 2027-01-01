@@ -9,6 +9,7 @@
  *
  * The mode is decided at build time from the presence of a client key.
  */
+import { apiFetch } from '@/native/http'
 import type { ApiCourse, SearchResponse } from './types'
 
 const PLACEHOLDER_KEY = 'your_golfcourseapi_key_here'
@@ -56,10 +57,9 @@ function directHeaders(): HeadersInit {
 async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
   let res: Response
   try {
-    res = await fetch(url, {
-      signal,
-      headers: DIRECT_MODE ? directHeaders() : { Accept: 'application/json' },
-    })
+    res = DIRECT_MODE
+      ? await fetch(url, { signal, headers: directHeaders() })
+      : await apiFetch(url, { signal, headers: { Accept: 'application/json' } })
   } catch {
     // fetch() only rejects on network-layer failures (offline, DNS, CORS).
     throw new ApiError('network', `Could not reach ${SERVICE}. Check your connection and try again.`)

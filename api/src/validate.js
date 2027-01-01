@@ -9,7 +9,7 @@
  * server-owned — is ever persisted from the request body.
  *
  * Server-owned fields (userId, version, serverUpdatedAt, serverTs, _ts, ttl) and
- * client-local fields (dirty, owner) are deliberately NOT copied here; the push
+ * client-local fields (dirty, owner, base) are deliberately NOT copied here; the push
  * handler stamps userId/version/serverUpdatedAt itself.
  */
 

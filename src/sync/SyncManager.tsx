@@ -8,8 +8,12 @@
  */
 import { useEffect, useRef } from 'react'
 import { useAuth } from '@/auth/authContext'
+import { accountReady, isSignedIn } from '@/db/accountRepo'
 import { useOnlineStatus } from '@/hooks/useOnlineStatus'
-import { setSyncContext, clearSyncContext, triggerSync } from './controller'
+import { handleAccountDeleted } from './accountDeletion'
+import { setSyncContext, clearSyncContext, isSyncStopped, triggerSync } from './controller'
+import { settleOtherAccounts } from './otherAccounts'
+import { retryRevocations } from './shareRevocation'
 import { prepareMerge, type GetToken } from './syncClient'
 import { setSyncUser } from './syncState'
 import { useSyncStore } from './syncStore'
@@ -17,7 +21,7 @@ import { useSyncStore } from './syncStore'
 const INTERVAL_MS = 60_000
 
 export function SyncManager() {
-  const { isConfigured, isAuthenticated, userId, getToken } = useAuth()
+  const { isConfigured, isAuthenticated, userId, email, getToken, endSession } = useAuth()
   const online = useOnlineStatus()
   const setStatus = useSyncStore((s) => s.setStatus)
 
@@ -25,6 +29,10 @@ export function SyncManager() {
   // keyed on identity (userId), not on getToken churn.
   const getTokenRef = useRef(getToken)
   getTokenRef.current = getToken
+  const endSessionRef = useRef(endSession)
+  endSessionRef.current = endSession
+  const emailRef = useRef(email)
+  emailRef.current = email
 
   // Auth lifecycle: point the engine at the account, run the first-login merge,
   // and do an initial sync (§6.4, §6.5).
@@ -36,11 +44,26 @@ export function SyncManager() {
       return
     }
     const stableGetToken: GetToken = () => getTokenRef.current()
-    setSyncContext(stableGetToken, userId)
+    setSyncContext(stableGetToken, userId, () => {
+      void handleAccountDeleted({
+        userId,
+        getToken: stableGetToken,
+        endSession: () => endSessionRef.current(),
+      })
+    })
+    // Mid-deletion: the rounds must not be marked for upload again.
+    if (isSyncStopped(userId)) return
     let cancelled = false
     void (async () => {
+      await accountReady()
+      // Another tab has signed out, or somebody else in: nothing here is this account's.
+      if (!(await isSignedIn(userId))) {
+        if (!cancelled) setStatus('paused')
+        return
+      }
+      await settleOtherAccounts(userId, emailRef.current)
       await setSyncUser(userId)
-      await prepareMerge()
+      await prepareMerge(userId)
       if (!cancelled) triggerSync()
     })()
     return () => {
@@ -52,8 +75,13 @@ export function SyncManager() {
   useEffect(() => {
     if (!isConfigured || !isAuthenticated || !userId) return
     if (online) triggerSync()
-    else setStatus('offline')
+    else if (!isSyncStopped(userId)) setStatus('offline')
   }, [online, isConfigured, isAuthenticated, userId, setStatus])
+
+  // Links left over from a deleted account. Signed in or not: they need no account.
+  useEffect(() => {
+    if (isConfigured && online) void retryRevocations()
+  }, [isConfigured, online])
 
   // Light foreground interval.
   useEffect(() => {

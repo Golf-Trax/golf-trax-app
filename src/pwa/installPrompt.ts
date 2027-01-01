@@ -70,8 +70,10 @@ export function browserInstallEnv(): InstallEnv {
     maxTouchPoints: nav.maxTouchPoints ?? 0,
     navigatorStandalone: nav.standalone,
     displayModeStandalone:
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(display-mode: standalone)').matches,
+      // The store apps are already installed; their iOS web view looks like Safari.
+      import.meta.env.MODE === 'native' ||
+      (typeof window.matchMedia === 'function' &&
+      window.matchMedia('(display-mode: standalone)').matches),
   }
 }
 

@@ -8,10 +8,24 @@
  * exponential-backoff retry (5s → 5min cap); any success or explicit trigger
  * cancels the pending retry.
  */
-import { clearAccountRounds, sync, whenSyncIdle, type GetToken } from './syncClient'
+import { sync, type GetToken } from './syncClient'
 import { useSyncStore } from './syncStore'
 
-let context: { getToken: GetToken; userId: string } | null = null
+interface SyncContext {
+  getToken: GetToken
+  userId: string
+  /** The server says this account no longer exists. */
+  onAccountDeleted?: () => void
+}
+
+let context: SyncContext | null = null
+
+/**
+ * Accounts being deleted from this device. Keyed by user
+ * rather than a flag on the context because {@link SyncManager} remounts as the
+ * user moves between screens and would set the context up afresh.
+ */
+const stopped = new Set<string>()
 
 const RETRY_BASE_MS = 5_000
 const RETRY_CAP_MS = 300_000
@@ -42,8 +56,39 @@ function scheduleRetry(): void {
   }, delay)
 }
 
-export function setSyncContext(getToken: GetToken, userId: string): void {
-  context = { getToken, userId }
+export function setSyncContext(
+  getToken: GetToken,
+  userId: string,
+  onAccountDeleted?: () => void,
+): void {
+  context = { getToken, userId, onAccountDeleted }
+}
+
+/** Start no more syncs for this account until {@link allowSync}. */
+export function stopSync(userId: string): void {
+  stopped.add(userId)
+  cancelRetry()
+  useSyncStore.getState().setStatus('stopped')
+}
+
+export function allowSync(userId: string): void {
+  stopped.delete(userId)
+  useSyncStore.getState().setStatus('paused')
+  triggerSync()
+}
+
+/**
+ * The account has left this device. Its id may return (the server can give a
+ * recreated account the old one), and must then be free to sync.
+ */
+export function forgetAccount(userId: string): void {
+  stopped.delete(userId)
+  if (context?.userId === userId) clearSyncContext()
+  useSyncStore.getState().setStatus('signed-out')
+}
+
+export function isSyncStopped(userId: string): boolean {
+  return stopped.has(userId)
 }
 
 export function clearSyncContext(): void {
@@ -57,59 +102,17 @@ export function clearSyncContext(): void {
  * A transient failure schedules a backoff retry; success clears it.
  */
 export function triggerSync(): void {
-  if (!context) return
+  if (!context || stopped.has(context.userId)) return
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     useSyncStore.getState().setStatus('offline')
     return
   }
-  void sync(context.getToken, context.userId).then((status) => {
+  const { getToken, userId, onAccountDeleted } = context
+  void sync(getToken, userId).then((status) => {
     // Only a hard error backs off; "paused" resumes via the online/interval
     // triggers once a token can be obtained again.
     if (status === 'error') scheduleRetry()
     else cancelRetry()
+    if (status === 'signed-out') onAccountDeleted?.()
   })
-}
-
-/**
- * Push what is outstanding, then clear the account's data from this device.
- * Resolves to 0 when cleared (the caller then logs out), or to the number of
- * rounds whose changes could not be pushed, in which case nothing was deleted.
- * Background sync is stopped first so it cannot re-download what was cleared.
- */
-export async function clearForSignOut(
-  getToken: GetToken,
-  userId: string,
-  { discardUnsynced = false } = {},
-): Promise<number> {
-  clearSyncContext()
-  let remaining: number | undefined
-  try {
-    await whenSyncIdle()
-    if (!discardUnsynced && (typeof navigator === 'undefined' || navigator.onLine !== false)) await sync(getToken, userId)
-    remaining = await clearAccountRounds({ discardUnsynced })
-    return remaining
-  } finally {
-    // Still signed in: resume background sync.
-    if (remaining !== 0) setSyncContext(getToken, userId)
-  }
-}
-
-export type SignOutOutcome =
-  | { status: 'cleared' }
-  | { status: 'unsynced'; rounds: number }
-  | { status: 'failed' }
-
-/** {@link clearForSignOut} for the UI: a failure is an outcome to show, not a throw. */
-export async function signOutDevice(
-  getToken: GetToken,
-  userId: string,
-  options: { discardUnsynced?: boolean } = {},
-): Promise<SignOutOutcome> {
-  try {
-    const rounds = await clearForSignOut(getToken, userId, options)
-    return rounds ? { status: 'unsynced', rounds } : { status: 'cleared' }
-  } catch (err) {
-    console.error('Failed to clear the account from this device', err)
-    return { status: 'failed' }
-  }
 }

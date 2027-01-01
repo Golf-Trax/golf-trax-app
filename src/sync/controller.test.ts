@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { setSyncContext, clearSyncContext, triggerSync, backoffDelay, signOutDevice } from './controller'
+import { setSyncContext, clearSyncContext, triggerSync, backoffDelay } from './controller'
 import { useSyncStore } from './syncStore'
-import { clearAccountRounds, sync } from './syncClient'
+import { sync } from './syncClient'
 
 /**
  * Unit tests for the sync trigger bridge + retry/backoff (PHASE2.md §8.3). The
@@ -11,8 +11,6 @@ import { clearAccountRounds, sync } from './syncClient'
 
 vi.mock('./syncClient', () => ({
   sync: vi.fn(),
-  clearAccountRounds: vi.fn(),
-  whenSyncIdle: vi.fn(),
 }))
 
 const mockedSync = vi.mocked(sync)
@@ -114,23 +112,5 @@ describe('backoffDelay', () => {
     expect(backoffDelay(5)).toBe(160_000)
     expect(backoffDelay(6)).toBe(300_000) // 320s would exceed the cap
     expect(backoffDelay(20)).toBe(300_000)
-  })
-})
-
-describe('signOutDevice', () => {
-  it('reports a clear that threw, instead of leaving it unhandled', async () => {
-    vi.spyOn(console, 'error').mockImplementationOnce(() => {})
-    vi.mocked(clearAccountRounds).mockRejectedValueOnce(new Error('idb'))
-    await expect(signOutDevice(getToken, 'auth0|matt')).resolves.toEqual({ status: 'failed' })
-  })
-
-  it('reports unsynced rounds and success', async () => {
-    vi.mocked(clearAccountRounds).mockResolvedValueOnce(2)
-    await expect(signOutDevice(getToken, 'auth0|matt')).resolves.toEqual({
-      status: 'unsynced',
-      rounds: 2,
-    })
-    vi.mocked(clearAccountRounds).mockResolvedValueOnce(0)
-    await expect(signOutDevice(getToken, 'auth0|matt')).resolves.toEqual({ status: 'cleared' })
   })
 })

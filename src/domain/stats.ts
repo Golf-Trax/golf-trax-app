@@ -3,6 +3,8 @@
  * fairly, scoring is normalized to an 18-hole equivalent (per-hole value × 18).
  * All functions assume the input rounds are sorted newest-first.
  */
+import { isDate } from './dates'
+import { NO_DATE } from './history'
 import type { Round } from '@/db/types'
 import { computeTotals, computeRoundStats } from './round'
 
@@ -224,9 +226,11 @@ export function trendSeries(rounds: Round[], n = 10): TrendPoint[] {
     .reverse()
   return recent.map((s) => ({
     id: s.round.id,
-    label: new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(
-      new Date(s.round.date),
-    ),
+    label: isDate(s.round.date)
+      ? new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(
+          new Date(s.round.date),
+        )
+      : NO_DATE,
     vsPar18: Math.round(s.vsPar18 * 10) / 10,
   }))
 }

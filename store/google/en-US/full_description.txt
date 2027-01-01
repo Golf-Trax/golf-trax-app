@@ -1,0 +1,34 @@
+GolfTrax is a scorecard that stays out of the way of your round. One tap records your score, putts and fairway for a hole, then moves on to the next.
+
+MADE FOR THE COURSE
+• One tap for most holes, with Undo in easy reach
+• Works with no signal. Every score is saved on your phone as you enter it
+• Close the app or run out of battery, and your round picks up where you left off
+
+SCORE FROM YOUR WEAR OS WATCH
+• Tap your score and putts, or flick to add the fairway
+• Your watch buzzes once the score is saved
+• Keep scoring when your phone is out of reach. The two match up when they meet again
+• If phone and watch disagree about a hole, GolfTrax shows you both and you choose
+• The watch app works with GolfTrax on your phone. Start the round on your phone
+
+AFTER THE ROUND
+• Full scorecard, with fairways, greens in regulation and putts
+• Averages, best rounds, score trend, toughest and easiest holes
+• A rough handicap estimate from your recent rounds. It is not an official handicap
+• Correct any hole later, and add notes
+• Share a finished round as a link, if you want to
+
+COURSES
+• Search for your course and pick your tees
+• Course not listed? Type it in yourself
+• Courses you've opened before are there when you're offline
+
+YOUR ROUNDS ARE YOURS
+• No account needed. Rounds are kept on your phone
+• Sign in with your email only if you want finished rounds on your other devices
+• Export a backup file whenever you like
+• Delete your account, and the rounds synced to it, in the app or on the web
+• No ads and no analytics in the app
+
+Searching for a new course, syncing and sharing need an internet connection. GolfTrax does not measure distances on the course.
