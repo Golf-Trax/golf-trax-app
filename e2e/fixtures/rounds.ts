@@ -10,7 +10,17 @@ import type { Page } from '@playwright/test'
  */
 export async function seedRound(
   page: Page,
-  opts: { id: string; status: 'draft' | 'complete'; holeCount?: 9 | 18 },
+  opts: {
+    id: string
+    status: 'draft' | 'complete'
+    holeCount?: 9 | 18
+    /** ISO play date. */
+    date?: string
+    /** Strokes over par on every hole. */
+    over?: number
+    /** As left by a server that would not accept the round. */
+    refused?: boolean
+  },
 ) {
   const holeCount = opts.holeCount ?? 9
   await page.goto('/')
@@ -21,7 +31,7 @@ export async function seedRound(
   })
 
   await page.evaluate(
-    ({ id, status, holeCount }) =>
+    ({ id, status, holeCount, date, over, refused }) =>
       new Promise<void>((resolve, reject) => {
         const open = indexedDB.open('golftrax')
         open.onerror = () => reject(open.error)
@@ -38,17 +48,18 @@ export async function seedRound(
             teeName: 'White',
             roundLength: holeCount === 18 ? '18' : 'front9',
             status,
-            date: new Date('2026-08-15T12:00:00.000Z').toISOString(),
-            updatedAt: new Date('2026-08-15T12:00:00.000Z').toISOString(),
+            date: date,
+            updatedAt: date,
             dirty: 0,
             owner: 'local',
+            ...(refused ? { refused: 1 } : {}),
             // Every hole scored, so the round is shareable.
             holes: pars.map((par, i) => ({
               holeNumber: i + 1,
               par,
               handicap: i + 1,
               yardage: 350,
-              score: par + 1,
+              score: par + over,
               putts: 2,
               gir: false,
             })),
@@ -60,6 +71,13 @@ export async function seedRound(
           tx.onerror = () => reject(tx.error)
         }
       }),
-    { id: opts.id, status: opts.status, holeCount },
+    {
+      id: opts.id,
+      status: opts.status,
+      holeCount,
+      date: opts.date ?? '2026-08-15T12:00:00.000Z',
+      over: opts.over ?? 1,
+      refused: opts.refused ?? false,
+    },
   )
 }

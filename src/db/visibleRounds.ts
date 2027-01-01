@@ -7,7 +7,7 @@
  * that uses them needs no check of its own. ESLint keeps screens off `@/db/db`.
  */
 import Dexie from 'dexie'
-import { accountReady, usualViewer } from './accountRepo'
+import { accountReady, accountSettled, usualViewer } from './accountRepo'
 import { db } from './db'
 import type { Round } from './types'
 
@@ -23,7 +23,7 @@ export const VIEWER_TABLES = [db.rounds, db.linkState, db.syncState]
  * their rounds, so if moving an old sign-in fails, go by what is on disk.
  */
 export async function viewerReady(): Promise<void> {
-  if (Dexie.currentTransaction) return
+  if (Dexie.currentTransaction || accountSettled()) return
   // A Dexie promise, or a live query would lose track of what it reads next.
   await Dexie.Promise.resolve(accountReady().catch(() => undefined))
 }

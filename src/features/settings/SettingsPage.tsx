@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { countCourses } from '@/db/coursesRepo'
@@ -10,6 +10,9 @@ import {
   parseBackup,
   type BackupData,
 } from '@/domain/backup'
+import { getStorageProtection, type StorageProtection } from '@/pwa/persistentStorage'
+import { useActiveRound } from '@/store/activeRound'
+import { triggerSync } from '@/sync/controller'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { DownloadIcon, SpinnerIcon, UploadIcon } from '@/components/icons'
 import { nativePlatform } from '@/native/platform'
@@ -30,6 +33,14 @@ type Status =
   | { kind: 'error'; message: string }
   | { kind: 'success'; message: string }
 
+const PROTECTION_TEXT: Record<StorageProtection, string> = {
+  protected:
+    'This browser has agreed not to clear GolfTrax data on its own. Clearing site data or losing the device still erases it, so keep a backup.',
+  unprotected:
+    'This browser has not promised to keep GolfTrax data and may clear it, for example when storage runs low. Keep a backup.',
+  unsupported: 'This browser can’t promise to keep GolfTrax data. Keep a backup.',
+}
+
 /**
  * Settings — currently the home for local-data backup. Because the MVP stores
  * everything on-device, an export/import pair is the only protection against a
@@ -43,6 +54,18 @@ export function SettingsPage() {
   const [status, setStatus] = useState<Status>({ kind: 'idle' })
   const [pending, setPending] = useState<PendingImport | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const [protection, setProtection] = useState<StorageProtection | null>(null)
+
+  // Re-read when the round count changes: the first round triggers the request.
+  useEffect(() => {
+    let cancelled = false
+    void getStorageProtection().then((state) => {
+      if (!cancelled) setProtection(state)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [roundCount])
 
   async function handleExport() {
     setStatus({ kind: 'working' })
@@ -56,7 +79,7 @@ export function SettingsPage() {
         setStatus({ kind: 'idle' })
         return
       }
-      const total = backup.data.rounds.length
+      const total = backup.data.rounds.filter((r) => !r.deletedAt).length
       setStatus({
         kind: 'success',
         message:
@@ -96,6 +119,9 @@ export function SettingsPage() {
     setPending(null)
     try {
       const result = await importBackup(data)
+      // Drop the copy held in memory, so the restored one is read afresh.
+      useActiveRound.getState().clear()
+      triggerSync()
       const message = importMessage(result, skipped.courses + skipped.rounds)
       setStatus({ kind: 'success', message })
     } catch {
@@ -104,7 +130,7 @@ export function SettingsPage() {
   }
 
   const working = status.kind === 'working'
-  const pendingRounds = pending?.data.rounds.length ?? 0
+  const pendingRounds = pending?.data.rounds.filter((r) => !r.deletedAt).length ?? 0
   const pendingCourses = pending?.data.courses.length ?? 0
 
   return (
@@ -181,10 +207,23 @@ export function SettingsPage() {
         </div>
 
         <p className="mt-4 text-xs text-slate-500">
-          Importing merges the backup into this device — matching rounds are updated and new ones are
-          added. Nothing already on this device is deleted.
+          Importing merges the backup into this device. Missing rounds come back, including deleted
+          ones, and a newer copy in the backup updates yours. Newer or saved data on this device is
+          kept, and nothing is deleted.
         </p>
       </section>
+
+      {protection && !nativePlatform() && (
+        <section
+          aria-labelledby="storage-heading"
+          className="mt-4 rounded-2xl border border-slate-200 p-4"
+        >
+          <h2 id="storage-heading" className="text-base font-semibold text-slate-900">
+            Storage
+          </h2>
+          <p className="mt-1 text-sm text-slate-500">{PROTECTION_TEXT[protection]}</p>
+        </section>
+      )}
 
       <AccountSection />
 
@@ -205,7 +244,7 @@ export function SettingsPage() {
             pendingRounds === 1 ? '' : 's'
           } and ${pendingCourses} course${
             pendingCourses === 1 ? '' : 's'
-          }. They'll be merged into this device.`}
+          }. Missing ones will be added; nothing newer on this device will be replaced.`}
           confirmLabel="Import"
           onConfirm={handleConfirmImport}
           onCancel={() => setPending(null)}

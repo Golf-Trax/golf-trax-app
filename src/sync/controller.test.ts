@@ -9,7 +9,9 @@ import { sync } from './syncClient'
  * and assert the controller's scheduling decisions with fake timers.
  */
 
-vi.mock('./syncClient', () => ({ sync: vi.fn() }))
+vi.mock('./syncClient', () => ({
+  sync: vi.fn(),
+}))
 
 const mockedSync = vi.mocked(sync)
 const getToken = async () => 'test-token'

@@ -4,10 +4,13 @@
  * they produce together, reading the card fresh so that two writers can never
  * overwrite each other's holes (docs/MOBILE.md).
  */
-import { accountReady, newRoundOwner } from './accountRepo'
+import { accountReady, accountSettled, newRoundOwner } from './accountRepo'
+import Dexie from 'dexie'
 import { db } from './db'
 import { isAccountOwned, isShown, isShownTo, viewerId, viewerReady, VIEWER_TABLES } from './visibleRounds'
 import type { HoleEntry, Round } from './types'
+import type { HolePatch } from '@/domain/round'
+import { asCopy, sameContent } from '@/domain/restore'
 import {
   applyOps,
   enterScore,
@@ -47,7 +50,8 @@ export function onScoresChanged(fn: Listener): () => void {
 
 /** Call only after the transaction has committed. */
 export function notifyScoresChanged(roundId: string): void {
-  for (const fn of listeners) fn(roundId)
+  // A listener reads for itself, not as part of whatever the writer is doing.
+  for (const fn of listeners) Dexie.ignoreTransaction(() => fn(roundId))
 }
 
 function randomHex(bytes: number): string {
@@ -72,7 +76,8 @@ export function opsOf(roundId: string): Promise<ScoreOp[]> {
 }
 
 async function transact<T>(fn: () => Promise<T>): Promise<T> {
-  await viewerReady()
+  // No wait once it is ready: writes then start in the order they were made.
+  if (!accountSettled()) await viewerReady()
   return db.transaction('rw', [...VIEWER_TABLES, db.scoreOps], fn)
 }
 
@@ -94,9 +99,38 @@ async function commit({ round, ops }: ScoredRound, fresh: ScoreOp[], now: number
   let next = applyOps(round, all, fresh)
   if (next !== round) {
     next = { ...next, updatedAt: new Date(now).toISOString(), dirty: 1 }
+    // Edited by the golfer, so no longer just what a backup held.
+    delete next.restored
+    // Saved while signed in: it is that account's even before it can be pushed,
+    // so sign-out warns about it and the next account never receives it.
+    if (round.status === 'draft' && next.status === 'complete' && !isAccountOwned(next)) {
+      next.owner = await newRoundOwner()
+    }
     await db.rounds.put(next)
   }
   return { round: next, ops: all }
+}
+
+/** Inside a transaction: record one tap on `holeNumber` of a loaded round. */
+async function enterOn(
+  held: ScoredRound,
+  holeNumber: number,
+  entry: ScoreEntry,
+  ctx: OpContext,
+  now: number,
+): Promise<ScoredRound> {
+  const { id, holes } = held.round
+  const fresh = enterScore(held.ops, id, holeNumber, entry, ctx)
+  const numbers = holes.map((h) => h.holeNumber)
+  if (fresh.some((o) => !parseOp(o, id, numbers))) throw new Error('Score out of range')
+  return commit(held, fresh, now)
+}
+
+/** Inside a transaction: a round this person may score. */
+async function loadOpen(id: string, ctx: OpContext): Promise<ScoredRound> {
+  const held = await loadExplained(id, ctx)
+  if (!held || held.round.deletedAt || !(await isShown(held.round))) throw new Error('Round not found')
+  return held
 }
 
 /** Record one tap. Resolves once it is on disk. */
@@ -108,15 +142,28 @@ export async function enterHoleScore(
 ): Promise<ScoredRound> {
   const result = await transact(async () => {
     const ctx = await opContext(now)
-    const held = await loadExplained(roundId, ctx)
-    if (!held || held.round.deletedAt || !(await isShown(held.round))) throw new Error('Round not found')
-    const numbers = held.round.holes.map((h) => h.holeNumber)
-    const fresh = enterScore(held.ops, roundId, holeNumber, entry, ctx)
-    if (fresh.some((o) => !parseOp(o, roundId, numbers))) throw new Error('Score out of range')
-    return commit(held, fresh, now)
+    return enterOn(await loadOpen(roundId, ctx), holeNumber, entry, ctx, now)
   })
   notifyScoresChanged(roundId)
   return result
+}
+
+/** Record several edits in order, all or none. Holes are addressed by position. */
+export async function enterHolePatches(
+  roundId: string,
+  patches: HolePatch[],
+  now = Date.now(),
+): Promise<void> {
+  await transact(async () => {
+    const ctx = await opContext(now)
+    let held = await loadOpen(roundId, ctx)
+    for (const { index, patch } of patches) {
+      const hole = held.round.holes[index]
+      if (!hole) throw new Error('Hole not found')
+      held = await enterOn(held, hole.holeNumber, entryFromPatch(patch), ctx, now)
+    }
+  })
+  notifyScoresChanged(roundId)
 }
 
 /** Mark a round finished. */
@@ -284,11 +331,24 @@ export async function setScoresAside(
   await db.linkState.put({ id: `cleared:${roundId}`, value: owner, at: now })
 }
 
+/** Store a copy under the first id in its chain that isn't taken by something else. */
+async function putRevived(round: Round): Promise<boolean> {
+  let candidate = round
+  for (;;) {
+    const existing = await db.rounds.get(candidate.id)
+    if (!existing) break
+    if (!existing.deletedAt && sameContent(existing, candidate)) return false // already here
+    candidate = asCopy(candidate)
+  }
+  await db.rounds.put(candidate)
+  return true
+}
+
 /**
  * Store one round pulled from the cloud. Needs `rounds`, `scoreOps` and
- * `linkState` in the surrounding transaction. Returns true if unsent local scores
- * were merged into it, so that it has to be pushed again; the caller then calls
- * {@link notifyScoresChanged} once the transaction has committed.
+ * `linkState` in the surrounding transaction. Returns true if something here now
+ * has to be pushed: merged scores, a rebased edit, or a kept copy. The caller
+ * then calls {@link notifyScoresChanged} once the transaction has committed.
  */
 export async function storePulledRound(
   remote: SyncRound,
@@ -306,10 +366,15 @@ export async function storePulledRound(
       const { round, added } = mergePull(held.round, held.ops, remote, accountId)
       await db.scoreOps.bulkPut(added)
       await db.rounds.put(round)
+      // Scores merge hole by hole; a note can't, so a differing one is kept beside it.
+      if (local.notes && remote.notes && local.notes !== remote.notes) {
+        await putRevived({ ...asCopy(held.round), owner: accountId })
+      }
       return true
     }
   }
-  const { round, changed } = applyPull(local, remote, accountId)
+  const { round, changed, revived } = applyPull(local, remote, accountId)
   if (changed) await db.rounds.put(round)
-  return false
+  const kept = revived ? await putRevived(revived) : false
+  return kept || (changed && round.dirty === 1)
 }

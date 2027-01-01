@@ -15,7 +15,7 @@ import { useSyncStore, type SyncStatus } from '@/sync/syncStore'
 import { checkSignOut, completeSignOut } from '@/sync/signOut'
 import { countRevocations, retryRevocations } from '@/sync/shareRevocation'
 import { deleteAccount } from '@/sync/accountDeletion'
-import { countHiddenRounds, countRounds } from '@/db/roundsRepo'
+import { countHiddenRounds, countRefusedRounds, countRounds } from '@/db/roundsRepo'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { SpinnerIcon } from '@/components/icons'
 import { DeleteAccountDialog } from './DeleteAccountDialog'
@@ -44,6 +44,18 @@ function StatusLine() {
     <p className={`flex items-center gap-2 text-sm ${tone}`} aria-live="polite">
       {status === 'syncing' && <SpinnerIcon className="h-4 w-4" aria-hidden />}
       {STATUS_TEXT[status]}
+    </p>
+  )
+}
+
+/** "All changes synced" above must not hide the rounds the server refused. */
+function RefusedLine() {
+  const count = useLiveQuery(() => countRefusedRounds(), [])
+  if (!count) return null
+  return (
+    <p className="mt-2 text-sm font-semibold text-amber-800">
+      {count === 1 ? '1 round isn’t' : `${count} rounds aren’t`} synced: the server wouldn’t accept{' '}
+      {count === 1 ? 'it' : 'them'}. Look for “Not synced” under Rounds.
     </p>
   )
 }
@@ -87,21 +99,23 @@ export function AccountSection() {
       if (!check) return
       const cost = signOutWarning(check, needsSignIn)
       if (cost) setWarning(cost)
-      else await finishSignOut()
+      // Something saved since the check is asked about, not lost.
+      else if (!(await finishSignOut({ keepIfUnsaved: true }))) await handleSignOut()
     } finally {
       setSigningOut(false)
     }
   }
 
-  async function finishSignOut() {
-    if (!account) return
+  async function finishSignOut(options?: { keepIfUnsaved: boolean }): Promise<boolean> {
+    if (!account) return true
     setWarning(null)
     setSigningOut(true)
     try {
-      await completeSignOut(account, logout)
+      return await completeSignOut(account, logout, options)
     } catch (err) {
       console.error('Sign-out failed', err)
       setNotice('Signing out didn’t finish. Try again.')
+      return true
     } finally {
       setSigningOut(false)
     }
@@ -164,6 +178,7 @@ export function AccountSection() {
           </p>
           <div className="mt-3">
             <StatusLine />
+            <RefusedLine />
           </div>
           {needsSignIn && (
             <button

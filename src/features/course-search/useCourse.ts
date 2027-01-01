@@ -37,7 +37,9 @@ export async function resolveCourse(id: string, signal?: AbortSignal): Promise<A
     }
     return fetched
   } catch (err) {
-    if (cached) return cached
+    // A spent lookup limit is worth saying: the lean copy has no tees, so
+    // returning it would only read as "this course has no tee data".
+    if (cached && !(err instanceof ApiError && err.kind === 'daily-limit')) return cached
     throw err
   }
 }

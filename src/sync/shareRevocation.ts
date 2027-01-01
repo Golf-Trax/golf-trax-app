@@ -24,7 +24,10 @@ export async function queueRevocations(
 ): Promise<void> {
   const shares = await db.shares.filter((s) => !spare.has(s.id)).toArray()
   await db.linkState.bulkPut(
-    shares.map((s) => ({ id: PREFIX + s.shareId, value: s.revokeToken, at: now })),
+    // A card that changed got a new link; the older ones are still up.
+    shares
+      .flatMap((s) => [s, ...(s.previous ?? [])])
+      .map((s) => ({ id: PREFIX + s.shareId, value: s.revokeToken, at: now })),
   )
   await db.shares.bulkDelete(shares.map((s) => s.id))
 }

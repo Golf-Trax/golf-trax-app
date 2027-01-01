@@ -14,6 +14,8 @@ import {
   hasUnsaved,
   pushableRounds,
   reconcilePushAck,
+  reconcilePushReject,
+  sentMark,
   toSyncPayload,
   SYNC_PAGE_LIMIT,
   TOMBSTONE_TTL_DAYS,
@@ -48,7 +50,11 @@ interface PullResponse {
   maxId?: string
   hasMore?: boolean
   resync?: boolean
+  serverNow?: number
 }
+
+/** A hung request must not hold up sync (or sign-out) for ever. */
+const REQUEST_TIMEOUT_MS = 20_000
 
 /** The server says this account no longer exists (deleted from some device). */
 class AccountDeletedError extends Error {}
@@ -59,7 +65,22 @@ async function syncFetch(
   signal: AbortSignal,
   init?: RequestInit,
 ): Promise<Response> {
-  const res = await apiFetch(`/api/sync/${path}`, { ...init, signal, headers: authHeaders(token) })
+  const request = new AbortController()
+  const abort = () => request.abort()
+  signal.addEventListener('abort', abort, { once: true })
+  if (signal.aborted) abort()
+  const timer = setTimeout(abort, REQUEST_TIMEOUT_MS)
+  let res: Response
+  try {
+    res = await apiFetch(`/api/sync/${path}`, {
+      ...init,
+      signal: request.signal,
+      headers: authHeaders(token),
+    })
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', abort)
+  }
   if (await saysAccountDeleted(res)) throw new AccountDeletedError()
   return res
 }
@@ -100,7 +121,7 @@ export async function prepareMerge(userId?: string): Promise<void> {
             r.owner === userId &&
             hasUnsaved(r) &&
             // The deletion of a round the server never had is no news to it.
-            (!r.deletedAt || versionOf(r) > 0))),
+            wouldBeLost(r))),
     )
     .modify({ dirty: 1 })
 }
@@ -110,18 +131,31 @@ async function pushChanges(token: string, userId: string, signal: AbortSignal): 
   const dirty = await db.rounds.where('dirty').equals(1).toArray()
   // Another account's unsaved rounds can be here (see `otherAccounts.ts`). They
   // are not this one's to upload.
-  const pushable = pushableRounds(dirty).filter((r) => !isAccountOwned(r) || r.owner === userId)
-  // Adopted before it is sent, not when the answer comes: if that is lost, the
-  // account may have the round, and nobody else may be given it (§11.5).
-  await store(signal, userId, async () => {
-    for (const r of pushable) if (!isAccountOwned(r)) await db.rounds.update(r.id, { owner: userId })
-  })
+  const pushable = pushableRounds(dirty, userId)
   for (let i = 0; i < pushable.length; i += SYNC_PAGE_LIMIT) {
     const page = pushable.slice(i, i + SYNC_PAGE_LIMIT)
     // Snapshot the compare-and-clear keys at send time (§11.4).
     const snapshots = new Map(
       page.map((r) => [r.id, { updatedAt: r.updatedAt, deletedAt: r.deletedAt }]),
     )
+    const marks = new Map(page.map((r) => [r.id, sentMark(r)]))
+    // Adopted before it is sent, not when the answer comes: if that is lost, the
+    // account may have the round, and nobody else may be given it (§11.5). What is
+    // sent is noted too, to recognise it if it comes back in a pull.
+    await store(signal, userId, async () => {
+      await db.rounds
+        .where('id')
+        .anyOf(page.map((r) => r.id))
+        .modify((r) => {
+          // Retries of one edit take one slot, so they can't push out an earlier
+          // copy that did arrive. Bare times from an older version can't be told
+          // apart from another device's copy, so they go.
+          const mark = marks.get(r.id)!
+          const earlier = (r.sent ?? []).filter((s) => s !== mark && s.includes('\n'))
+          r.sent = [...earlier, mark].slice(-10)
+          if (!isAccountOwned(r)) r.owner = userId
+        })
+    })
     const res = await syncFetch('push', token, signal, {
       method: 'POST',
       body: JSON.stringify({ rounds: page.map(toSyncPayload) }),
@@ -133,34 +167,43 @@ async function pushChanges(token: string, userId: string, signal: AbortSignal): 
       for (const ack of results) {
         const current = (await db.rounds.get(ack.id)) ?? null
         if (!current) continue
-        if (ack.invalid) {
-          // Server rejected as structurally invalid — quarantine locally so we
-          // stop re-pushing it every cycle, but keep it visible/exportable, and
-          // remember that what it holds is only here.
-          refused.add(ack.id)
-          await db.rounds.update(ack.id, { dirty: 0, refused: 1 })
-          continue
-        }
         const snap = snapshots.get(ack.id)
         if (!snap) continue
-        const next = reconcilePushAck(snap, current, ack, userId)
+        // Server rejected as structurally invalid — quarantine locally so we
+        // stop re-pushing it every cycle, but keep it visible/exportable, and
+        // remember that what it holds is only here.
+        const next = ack.invalid
+          ? reconcilePushReject(snap, current, userId)
+          : reconcilePushAck(snap, current, ack, userId)
+        if (next && ack.invalid) refused.add(ack.id)
         if (next) await db.rounds.put(next)
       }
     })
   }
 }
 
+/** Clean account rounds: the ones a full resync may drop if the server lacks them. */
+function isSynced(r: Round, userId: string): boolean {
+  return r.owner === userId && !hasUnsaved(r)
+}
+
 /**
  * Pull remote changes since the cursor and apply LWW, paging until drained.
- * Returns whether any round now holds merged scores the server should be sent.
+ * Returns whether any round now holds something the server should be sent.
+ *
+ * A device too stale to trust a delta (§11.3) re-reads everything, and only once
+ * that has finished drops the synced rounds the server no longer has. Unpushed
+ * edits are never dropped, and a run that fails part-way drops nothing.
  */
 async function pullChanges(
   token: string,
   userId: string,
   signal: AbortSignal,
   seen = new Set<string>(),
+  resync = false,
 ): Promise<boolean> {
   const start = await getSyncState()
+  const same = start.userId === userId
   // Keyset pagination over the server's total `(serverTs, id)` order. `sinceTs`
   // seeds from the persisted cursor (server-owned `serverTs`, epoch ms); the
   // empty `sinceId` on the first page makes the predicate re-see the whole
@@ -169,12 +212,25 @@ async function pullChanges(
   // that OFFSET paging suffers when rows share a timestamp. The persisted cursor
   // stays a single `lastPulledTs`; on crash the run restarts at it with an empty
   // sinceId and re-scans that timestamp (idempotent apply, §11.4).
-  let sinceTs = start.userId === userId ? start.lastPulledTs : 0
+  let sinceTs = same && !resync ? start.lastPulledTs : 0
   let sinceId = ''
-  const merged: string[] = []
+  // How fresh this device is. State saved before `syncedAt` existed only has the
+  // cursor, which is never later than the real sync time.
+  const syncedAt = same && !resync ? (start.syncedAt ?? start.lastPulledTs) : 0
+  const missing = new Set(
+    resync
+      ? (await db.rounds.filter((r) => isSynced(r, userId)).primaryKeys()).map(String)
+      : [],
+  )
+  let startedAt: number | undefined
+  // The cursor as this run last saw it. A restore rewinds it, possibly while a
+  // page is in flight, and that must survive the rest of the run.
+  let cursorSeen = same ? start.lastPulledTs : 0
+  let rewound = false
+  let needsPush = false
   for (;;) {
     const res = await syncFetch(
-      `pull?since=${sinceTs}&sinceId=${encodeURIComponent(sinceId)}&limit=${SYNC_PAGE_LIMIT}`,
+      `pull?since=${sinceTs}&sinceId=${encodeURIComponent(sinceId)}&limit=${SYNC_PAGE_LIMIT}&syncedAt=${syncedAt}`,
       token,
       signal,
     )
@@ -182,36 +238,52 @@ async function pullChanges(
     const data = (await res.json()) as PullResponse
 
     if (data.resync) {
-      // Cursor older than the tombstone TTL (§11.3): drop this account's synced
-      // rounds and restart from 0. Local-only rounds are preserved, and so is
-      // whatever the server doesn't have: the pull from 0 merges it.
-      await store(signal, userId, async () => {
-        await db.rounds.filter((r) => r.owner === userId && !hasUnsaved(r)).delete()
-        await db.syncState.put({ id: 'sync', userId, lastPulledTs: 0 })
-      })
-      return pullChanges(token, userId, signal, seen) // restart the run from the reset cursor
+      // Nothing more is done for an account that signed out meanwhile.
+      await store(signal, userId, async () => {})
+      if (resync) throw new Error('pull failed: resync repeated')
+      return pullChanges(token, userId, signal, seen, true)
     }
 
+    startedAt ??= data.serverNow ?? Date.now()
     const remote = data.rounds ?? []
     remote.forEach((r) => seen.add(r.id))
     const maxTs = data.maxTs ?? sinceTs
     // Apply changes AND advance the cursor in one transaction so a crash can
     // never leave the cursor ahead of the applied data (§11.4). The cursor only
     // moves forward (monotonic) even if a concurrent write already advanced it.
-    const stored: string[] = []
+    const changed: string[] = []
     await store(signal, userId, async () => {
       for (const r of remote) {
-        if (await storePulledRound(r, userId)) stored.push(r.id)
+        missing.delete(r.id)
+        if (await storePulledRound(r, userId)) changed.push(r.id)
+      }
+      if (!data.hasMore && missing.size) {
+        const gone = await db.rounds
+          .where('id')
+          .anyOf([...missing])
+          .filter((r) => isSynced(r, userId))
+          .primaryKeys()
+        await db.rounds.bulkDelete(gone)
+        changed.push(...gone.map(String))
       }
       const current = await db.syncState.get('sync')
-      const next = Math.max(current?.lastPulledTs ?? 0, maxTs)
-      await db.syncState.put({ id: 'sync', userId, lastPulledTs: next })
+      const cursor = current?.userId === userId ? current : undefined
+      rewound ||= cursor !== undefined && cursor.lastPulledTs < cursorSeen
+      cursorSeen = rewound
+        ? (cursor?.lastPulledTs ?? 0)
+        : Math.max(cursor?.lastPulledTs ?? 0, maxTs)
+      await db.syncState.put({
+        id: 'sync',
+        userId,
+        lastPulledTs: cursorSeen,
+        syncedAt: data.hasMore ? cursor?.syncedAt : startedAt,
+      })
     })
 
-    stored.forEach(notifyScoresChanged)
-    merged.push(...stored)
+    changed.forEach(notifyScoresChanged)
+    needsPush ||= remote.some((r) => changed.includes(r.id))
 
-    if (!data.hasMore) return merged.length > 0
+    if (!data.hasMore) return needsPush
     sinceTs = maxTs
     sinceId = data.maxId ?? ''
   }
@@ -247,14 +319,26 @@ export async function reapTombstones(nowMs = Date.now()): Promise<void> {
  * one would hand it back to whoever uses the phone next (docs/MOBILE.md §5).
  *
  * Rounds and edits the server never got are lost here, so the UI goes through
- * `signOut.ts`, which tries to send them and asks first.
+ * `signOut.ts`, which tries to send them and asks first. Where it found nothing to
+ * ask about, it passes `keepIfUnsaved`: should anything have been saved since,
+ * nothing is cleared and the number of such rounds is returned. Otherwise 0.
  */
-export async function clearAccountRounds(userId?: string): Promise<void> {
+export async function clearAccountRounds(
+  userId?: string,
+  { keepIfUnsaved = false } = {},
+): Promise<number> {
   cancelSync()
   await accountReady()
+  let unsaved = 0
   const cleared = await db.transaction('rw', roundTables(), async () => {
     const leaving = await viewerId()
     if (userId && leaving && leaving !== userId) return []
+    if (keepIfUnsaved) {
+      unsaved = await db.rounds
+        .filter((r) => r.owner === (userId ?? leaving) && isAccountOwned(r) && wouldBeLost(r))
+        .count()
+      if (unsaved) return []
+    }
     const owned = await db.rounds
       .filter((r) => isAccountOwned(r) && r.owner === (userId ?? leaving))
       .toArray()
@@ -270,6 +354,15 @@ export async function clearAccountRounds(userId?: string): Promise<void> {
   // One may have started while the transaction ran.
   cancelSync()
   cleared.forEach(notifyScoresChanged)
+  return unsaved
+}
+
+/**
+ * Whether clearing this account's copy of the round would lose something. The
+ * deletion of a round the server cannot have is no loss.
+ */
+export function wouldBeLost(r: Round): boolean {
+  return hasUnsaved(r) && (!r.deletedAt || versionOf(r) > 0 || !!r.sent?.length)
 }
 
 /** As it would be had it been made with nobody signed in, and known to no server. */
@@ -278,6 +371,8 @@ export function asLocal(round: Round): Round {
   delete next.version
   delete next.refused
   delete next.serverUpdatedAt
+  delete next.restored
+  delete next.sent
   return next
 }
 

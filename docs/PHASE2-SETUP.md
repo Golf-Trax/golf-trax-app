@@ -233,7 +233,7 @@ az cosmosdb sql database create \
   --name golftrax
 
 # rounds: one doc per round, incl. tombstones (per-item TTL enabled so
-# tombstones self-GC 90 days after deletedAt — PHASE2.md §11.3).
+# tombstones self-GC 90 days after the server accepts them — PHASE2.md §11.3).
 # `pull` orders by (serverTs ASC, id ASC) for stable keyset paging, so the
 # container needs a matching composite index (see rounds-index.json below).
 az cosmosdb sql container create \

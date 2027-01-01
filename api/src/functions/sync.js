@@ -23,7 +23,7 @@ const {
  * trusted from the body (§11.7).
  *
  *   POST /api/sync/push  { rounds: Round[] }        (<=100, §11.8)
- *   GET  /api/sync/pull?since=<serverTs ms>&sinceId=<id>&limit=<n<=100>
+ *   GET  /api/sync/pull?since=<serverTs ms>&sinceId=<id>&limit=<n<=100>&syncedAt=<ms>
  */
 
 /** Strip Cosmos/system + server-internal fields before returning a round. */
@@ -154,10 +154,11 @@ const pushHandler = requireAuth(gated(true, async (request, context, auth) => {
         serverTs,
         tokenIat,
       }
-      // Tombstones self-GC 90 days after deletedAt via a per-item ttl (§11.3);
-      // live rounds carry no ttl so they never expire.
+      // Tombstones self-GC 90 days after the server accepts them (§11.3), not
+      // after `deletedAt`: a delete pushed late must still reach other devices.
+      // Live rounds carry no ttl so they never expire.
       if (decision.deleted && clean.deletedAt) {
-        doc.ttl = tombstoneTtlSeconds(clean.deletedAt, Date.now())
+        doc.ttl = tombstoneTtlSeconds(serverUpdatedAt, serverTs)
       }
 
       // Make the version compare-and-set atomic. Without a precondition, the
@@ -206,11 +207,16 @@ const pullHandler = requireAuth(gated(false, async (request, context, { userId, 
     ? Math.min(SYNC_PAGE_LIMIT, Math.max(1, limitParam))
     : SYNC_PAGE_LIMIT
 
-  // A cursor older than the tombstone TTL can't trust a delta — tell the client
-  // to full-resync from scratch (§11.3) rather than risk delete-resurrection.
-  // `since` is epoch ms (the server-owned `serverTs`), so no unit conversion.
-  if (isCursorStale(since, Date.now())) {
-    return json(200, { resync: true, rounds: [], maxTs: 0, maxId: '', hasMore: false })
+  // A device last up to date before the tombstone TTL can't trust a delta — tell
+  // it to full-resync (§11.3) rather than risk delete-resurrection. Judged on
+  // `syncedAt`, never on `since`: the cursor is only as old as the newest round,
+  // so a quiet account or a first pull of old rounds would look stale for ever.
+  // A client too old to send `syncedAt` is never told to resync, because its
+  // resync deletes unpushed edits.
+  const serverNow = Date.now()
+  const syncedAt = parseInt(request.query.get('syncedAt') || '0', 10) || 0
+  if (isCursorStale(syncedAt, serverNow)) {
+    return json(200, { resync: true, rounds: [], maxTs: 0, maxId: '', hasMore: false, serverNow })
   }
 
   try {
@@ -242,7 +248,7 @@ const pullHandler = requireAuth(gated(false, async (request, context, { userId, 
     const maxTs = last ? last.serverTs : since
     const maxId = last ? last.id : sinceId
     const hasMore = resources.length === limit
-    return json(200, { rounds, maxTs, maxId, hasMore })
+    return json(200, { rounds, maxTs, maxId, hasMore, serverNow })
   } catch (err) {
     return mapCosmosError(err, context)
   }

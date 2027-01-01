@@ -119,8 +119,8 @@ sequenceDiagram
     the server ignores any of these that appear in a request body and always
     (re)stamps them (§11.7).
   - **Tombstone TTL:** deleted documents carry a Cosmos per-item `ttl` so the
-    server garbage-collects them 90 days after `deletedAt` (§11.3). A device
-    whose pull cursor is older than the TTL must full-resync rather than trust
+    server garbage-collects them 90 days after accepting them (§11.3). A device
+    that last synced longer ago than the TTL must full-resync rather than trust
     deltas.
 - **Container `profile`** — one document per user (`id === userId`), storing the
   profile (display name, sync metadata). Partition key `/userId`. The profile
@@ -219,7 +219,10 @@ concurrent edit (§11.2).
     local round is unchanged since it was pushed; otherwise leave it dirty for
     the next round-trip. Rejected records (stale base version) tell the client to
     pull and re-apply.
-- `GET /api/sync/pull?since=<serverTs>&sinceId=<id>&limit=100`
+  - A structurally invalid round is reported `invalid` and not stored. The
+    client keeps it, marked `owner = 'local'` and `dirty = 0`, so that sign-out
+    and full resync cannot delete the only copy.
+- `GET /api/sync/pull?since=<serverTs>&sinceId=<id>&limit=100&syncedAt=<ms>`
   - Returns the user's rounds ordered by `(serverTs, id)` with
     `(serverTs, id) > (since, sinceId)` (including tombstones), plus the new
     `maxTs`/`maxId` keyset cursor and a continuation flag. The first page of a
@@ -228,8 +231,9 @@ concurrent edit (§11.2).
     idempotent LWW so re-seeing is harmless (§11.9). Keyset (not OFFSET) paging
     is required so records sharing a timestamp can't be skipped across pages;
     the cursor field is a server-owned `serverTs`, not `_ts` (§5.1a).
-  - If `since` is older than the tombstone TTL, the server signals **full
-    resync** instead of a delta (§11.3).
+  - Also returns `serverNow`. The client stores the one from the first page of
+    a completed run as `syncedAt`. If `syncedAt` is older than the tombstone
+    TTL, the server signals **full resync** instead of a delta (§11.3).
 - A single round-trip = push local changes, then pull remote changes since the
   stored cursor and apply LWW locally. The client persists the new cursor **in
   the same Dexie transaction** that applies the pulled changes, so a crash can
@@ -383,11 +387,47 @@ older base version — a deleted round is never resurrected by a later edit.
 Genuine equal-`version` collisions are impossible because the server assigns
 `version`, so there is no nondeterministic tie to break.
 
+The winner takes the round's id, but an unpushed edit is never discarded: if it
+differs from the winner (including a delete made elsewhere), it is kept as a
+copy under a new id (`{id}~1`, as in §11.13). Not copied: our own write whose
+reply was lost, an unpushed delete (it stays deleted), and a restored backup
+older than the server's copy (its note is kept if the server's has none).
+
+A round with a score log is the exception when both copies are live and the
+server's is newer: the scores merge hole by hole (`mergePull`, docs/MOBILE.md §4)
+and no copy is made, except to keep this device's note when both have different
+ones. A restored backup still follows the rules above.
+
+Our own write is recognised by both its `updatedAt` and its content (`sentMark`
+in `domain/sync.ts`). The time alone is not enough: restoring a backup onto
+another device can add that device's note to the same round without changing
+its time. Marks stored by older versions are bare times; they are still honoured
+until the round is next pushed, and then dropped.
+
+A sync can swap a round between the screen reading it and an edit landing. An
+edit that would overwrite a value the screen never held keeps that version as a
+copy first (`db/unsaved.ts`).
+
+A copy moved to the next free id (`~2`, `~3`, …) because its own was taken is
+still an edit, not a restored backup: it does not yield to the server.
+
+Hand-entered course ids are only unique per device, so when comparing rounds two
+hand-entered ids with the same club and course names are the same course. A pull
+keeps this device's id for it.
+
+Once a tombstone has expired the server can take the same id as new, counting
+`version` from 1 again. A pulled copy with a version no higher than the local
+one, but a later `serverUpdatedAt`, is therefore the current one.
+
 ### 11.3 Tombstone retention = 90 days, then full resync
 
 **Decision:** tombstones carry a Cosmos per-item `ttl` and are GC'd 90 days after
-`deletedAt`. A device whose pull cursor is older than 90 days must **full
-resync** (server signals this on `pull`) instead of trusting a delta.
+the server accepts them (so a delete pushed late still spreads). A device that
+last completed a pull more than 90 days ago must **full resync** (server signals
+this on `pull`) instead of trusting a delta. It judges this on `syncedAt`, never
+on the pull cursor: the cursor is only as recent as the newest round. A full
+resync re-reads everything first, then drops only synced rounds the server no
+longer has. Unpushed edits are never dropped.
 
 **Why:** without a TTL, `pull` payloads grow forever (rising RU cost). With a
 TTL but no resync rule, a long-offline device never learns of a delete and
@@ -417,8 +457,8 @@ sign-in, account-adopted local rounds have their `owner` rewritten to the
 from its first upload. Otherwise one that never uploaded stays `'local'` through
 sign-out and is uploaded as the next person's. A round that arrives from a watch or
 a backup is made when it arrives. A draft begun with nobody signed in stays
-`'local'` until it is finished and pushed. Sign-out therefore keeps it, and has no
-need to warn about it.
+`'local'` until it is saved while someone is signed in, or pushed. Until then
+sign-out keeps it, and has no need to warn about it.
 
 **The device shows only the rounds of the person using it, and `'local'` ones.**
 Somebody can sign in without the last person signing out: from a second tab, or
@@ -508,6 +548,17 @@ it refused is offered again each session, like a refused edit. Syncing can't sav
 **Why put the field in 2b, not 2c:** the logout *behavior* is 2c, but the *field*
 must exist in the `version(2)` migration or we pay for a second migration later.
 
+A round also takes the account's `owner` as soon as it is pushed (the server may
+hold it even if no reply arrives) or saved while signed in, so another account
+never receives it. A round the server refuses stays with its account too, marked
+`refused`: sign-out counts it as unsynced, a full resync leaves it, and it is
+offered again once per page load, including when that account next signs in. Only
+a round the server cannot hold (no `version`, never sent) is hard-deleted.
+
+When sign-out had nothing to warn about, but something was saved while it was
+clearing, nothing is deleted and it asks again. A push never includes another
+account's rounds.
+
 ### 11.6 Profile syncs by the same LWW
 
 `Profile` gains an `updatedAt` (it currently has only `{ id, name }`), and the
@@ -561,7 +612,7 @@ include tombstones for fidelity, and import must tolerate them.
 ### 11.11 Drafts do not sync
 
 Only `status === 'complete'` rounds are pushed/pulled. Drafts auto-save every
-hole (`updateHoleInRound`), so syncing them would be churny and would surface
+hole (`updateHolesInRound`), so syncing them would be churny and would surface
 half-entered rounds on other devices. Drafts stay device-local until finalized.
 
 ### 11.12 Reconciliation test scenarios (2b acceptance)
@@ -571,3 +622,46 @@ devices → higher server `version` wins; delete on A propagates to B; delete-vs
 edit → delete wins (§11.2); first-login merge with overlapping UUIDs →
 collision-free; stale-cursor (> TTL) → full resync (§11.3); lost-ack retry →
 idempotent (§11.4, §11.9); compare-and-clear preserves a mid-flight edit.
+
+### 11.13 Restoring a backup
+
+Rules live in `domain/restore.ts`. A restore brings back what is missing, never
+replaces data with an older copy (by `updatedAt`), never puts a draft over a
+saved round, and never deletes. The device keeps its `owner` and base `version`.
+A later copy that would change or drop a score, putt, fairway or note the device
+holds is added beside it instead (`{id}~1`), draft or saved, signed in or not.
+The device's round is left as it was. A later backup from the same source updates
+that copy in place.
+
+A backup round that has to go along the chain is never dropped because a
+different round holds the next id: it moves on until it finds a row that already
+holds everything it does, or a free id. The same applies to a backup's `~N` copy
+meeting a different one under that id, unless both have a server `version` (then
+they are one document). So restoring an old backup after editing a kept copy can
+add one more copy holding the old values; restoring it again adds nothing.
+
+Restoring while signed in gives the rounds to that account; a round written for
+another account loses its server facts first. Rounds and hand-entered courses that
+are waiting here for somebody else (§11.5) are left alone, and no copy takes their
+ids.
+
+A restore over unpushed edits does not mark the row `restored`, so those edits do
+not yield to a newer server copy. A restored round does not inherit the
+`refused` mark.
+
+Delete still wins: a deleted id is never made live again. A deleted round is
+restored as a copy under a new id (`{id}~1`, then `~2`, …). If the delete is
+only discovered at the next sync, the client makes that copy then, using the
+local-only `restored` marker, which clears once the server accepts the round or
+the golfer edits it.
+A `~N` copy with no server history does not yield to a different round pulled
+under its id, since another device can have made it: both are kept.
+Importing rewinds the pull cursor to 0 so the next sync re-reads server state
+(`syncedAt` is kept).
+
+A restored round may already be on the server, so deleting it leaves a tombstone
+even with no `version`; so does deleting a round whose push went unanswered. A
+round whose identical copy is already present under another id of its chain is
+not added again. A hand-entered course whose id now names a different course is
+restored under a new id, and that backup's rounds follow it. Missing handicap or
+yardage on a hole reads as 0.

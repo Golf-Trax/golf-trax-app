@@ -87,9 +87,11 @@ device:"base", over:[]}`; a value that differs from the winner gets a normal op
 over the heads. Base ids are deterministic so running it twice adds nothing.
 (`base-…` is the only id form allowed besides 16 hex digits.)
 
-A cloud pull replaces the whole card, except when that would lose scores: the
+A cloud pull replaces the whole card. An unsent local version that would be
+replaced is kept as a copy (PHASE2.md §11.2), except where it can be merged: the
 pulled round is newer, neither copy is deleted, and the local one has unsent edits
-and ops. Then `mergePull` (`src/domain/sync.ts`) goes hole by hole. Where the cards
+and ops, is not an untouched restored backup, and is not our own write coming
+back. Then `mergePull` (`src/domain/sync.ts`) goes hole by hole. Where the cards
 differ:
 
 - the cloud is blank → the local score stays;
@@ -101,7 +103,8 @@ differ:
   sees both.
 
 The merged round takes the cloud's version, stays dirty and is pushed in the same
-sync. Repeating a pull changes nothing. The author id is phone-shaped so that watch
+sync. A note can't merge: if the two differ, the cloud's stays on the round and
+this device's is kept on a copy. Repeating a pull changes nothing. The author id is phone-shaped so that watch
 apps need no change to accept it; they call it the phone.
 
 One thing this can't see: another device deliberately setting a score *back* to a

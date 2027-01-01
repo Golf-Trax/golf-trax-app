@@ -28,6 +28,7 @@ export function RoundEntryPage() {
   const navigate = useNavigate()
   const { roundId } = useParams<{ roundId: string }>()
   const {
+    roundId: loadedId,
     round,
     status,
     currentIndex,
@@ -44,7 +45,9 @@ export function RoundEntryPage() {
     if (roundId) void load(roundId)
   }, [roundId, load])
 
-  if (status === 'loading' || status === 'idle') {
+  // Until `load` has switched over, the store may still hold another round; never
+  // show it, or a tap would score the wrong one.
+  if (loadedId !== roundId || status === 'loading') {
     return (
       <div className="flex min-h-screen items-center justify-center gap-2 text-slate-500">
         <SpinnerIcon className="h-6 w-6" aria-hidden />

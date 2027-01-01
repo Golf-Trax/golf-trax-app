@@ -96,8 +96,8 @@ export interface Round {
   dirty?: 0 | 1
   /**
    * The server wouldn't take the last edit, so it is no longer queued (`dirty: 0`)
-   * but exists only here. Absent once the server takes the round, or its own newer
-   * copy replaces it.
+   * but exists only here, and the golfer is told so. Absent once the server takes
+   * the round, or its own newer copy replaces it. Local-only; never sent.
    */
   refused?: 1
   /**
@@ -118,6 +118,19 @@ export interface Round {
   /** Last server-stamped write time (server-authoritative; not the arbiter's
    * client clock). */
   serverUpdatedAt?: string
+  /**
+   * Set by a backup restore until the server accepts the round. If sync then
+   * finds the id was deleted, the round is kept as a copy under a new id rather
+   * than vanishing. Local-only; never sent.
+   */
+  restored?: 1
+  /**
+   * A mark (see `sentMark`) of each copy pushed without an accepted reply yet.
+   * Lets a pull recognise our own write (lost reply) instead of treating it as
+   * another device's edit. Older rows hold bare `updatedAt` values. Local-only;
+   * never sent.
+   */
+  sent?: string[]
 }
 
 /** Local user profile. Single row, id === 'profile'. */
@@ -143,6 +156,12 @@ export interface SyncState {
   lastPulledTs: number
   /** The account currently syncing, or null when signed out / local-only. */
   userId: string | null
+  /**
+   * Server time (epoch ms) at which the last completed pull began: how fresh
+   * this device is. The cursor cannot say that, since it is only as recent as
+   * the newest round. Drives the full-resync rule (PHASE2.md §11.3).
+   */
+  syncedAt?: number
 }
 
 /**
@@ -170,6 +189,13 @@ export interface ShareRecord {
    */
   revokeToken: string
   createdAt: string
+  /**
+   * What the card was drawn from. A card never changes once published, so a
+   * mismatch means the link is stale. Absent on links made before this field.
+   */
+  snapshot?: string
+  /** Replaced links, kept because their revoke tokens exist nowhere else. */
+  previous?: { shareId: string; revokeToken: string }[]
 }
 
 /**

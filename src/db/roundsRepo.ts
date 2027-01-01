@@ -4,7 +4,7 @@
  * throughout (`visibleRounds.ts`).
  */
 import { db } from './db'
-import { accountReady, newRoundOwner } from './accountRepo'
+import { accountReady, accountSettled, newRoundOwner } from './accountRepo'
 import type { ScoreOp } from '@/domain/scoreOps'
 import { hiddenRounds, isShown, shown, viewerReady, VIEWER_TABLES } from './visibleRounds'
 import { markCoursePlayed } from './coursesRepo'
@@ -12,10 +12,9 @@ import type { Gender, HoleEntry, Round, RoundLength } from './types'
 import type { ApiCourse } from '@/api/types'
 import { findTee, formatCourseName } from '@/domain/course'
 import { sortableDate } from '@/domain/dates'
-import { buildHoles, computeTotals } from '@/domain/round'
+import { buildHoles, computeTotals, type HolePatch } from '@/domain/round'
 import {
-  enterHoleScore,
-  entryFromPatch,
+  enterHolePatches,
   finishScoredRound,
   forgetScores,
   notifyScoresChanged,
@@ -81,26 +80,36 @@ export async function getRoundOps(id: string): Promise<ScoreOp[]> {
 }
 
 /**
- * Patch a single hole in a round (by index), re-deriving GIR and refreshing
- * totals. Works on both drafts and finalized rounds (post-round editing).
+ * Patch holes within a round, through the score log (`scoreRepo`), which keeps
+ * GIR and totals in step. Works on drafts and finalized rounds, and never changes
+ * `status`, notes or ownership. The patches are recorded all or none.
  */
-export async function updateHoleInRound(
+export function updateHolesInRound(id: string, patches: HolePatch[]): Promise<void> {
+  return enterHolePatches(id, patches)
+}
+
+/** {@link updateHolesInRound} for one hole. */
+export function updateHoleInRound(
   id: string,
   index: number,
   patch: Partial<HoleEntry>,
 ): Promise<void> {
-  const hole = (await getRound(id))?.holes[index]
-  if (!hole) throw new Error('Round not found')
-  await enterHoleScore(id, hole.holeNumber, entryFromPatch(patch))
+  return enterHolePatches(id, [{ index, patch }])
 }
 
 /** Update a round's free-text notes. */
 export async function updateRoundNotes(id: string, notes: string): Promise<void> {
-  await viewerReady()
+  // No wait once it is ready: writes then start in the order they were made.
+  if (!accountSettled()) await viewerReady()
   await db.transaction('rw', VIEWER_TABLES, async () => {
     const round = await db.rounds.get(id)
     if (!round || !(await isShown(round))) return
-    await db.rounds.update(id, { notes, updatedAt: new Date().toISOString(), dirty: 1 })
+    await db.rounds.update(id, {
+      notes,
+      updatedAt: new Date().toISOString(),
+      dirty: 1,
+      restored: undefined,
+    })
   })
 }
 
@@ -122,6 +131,12 @@ export async function getCompletedRounds(): Promise<Round[]> {
 export async function countRounds(): Promise<number> {
   const live = await db.rounds.filter((r) => !r.deletedAt).toArray()
   return (await shown(live)).length
+}
+
+/** Rounds the server wouldn't take, among those shown. */
+export async function countRefusedRounds(): Promise<number> {
+  const refused = await db.rounds.filter((r) => r.refused === 1 && !r.deletedAt).toArray()
+  return (await shown(refused)).length
 }
 
 /** How many rounds wait here for another account: all that anybody else may know of them. */
@@ -150,12 +165,14 @@ export async function finalizeRound(id: string): Promise<void> {
 }
 
 /**
- * Delete a round. A round that has been synced, or may have been, is
+ * Delete a round. A round that has been synced, or may have been (pushed and
+ * never answered, or restored from a backup), is
  * **soft-deleted** — a tombstone (`deletedAt` + `dirty`) that propagates the
  * delete to other devices (PHASE2.md §5.2). The tombstone is hidden from all
  * reads and retained locally until it is reaped after the 90-day TTL once it
  * has synced — see `reapTombstones` in the sync engine, which mirrors the
- * server's own TTL GC (§11.3). A never-synced, local-only round has nothing to
+ * server's own TTL GC (§11.3). A restored or sent round counts as possibly
+ * synced. A never-synced, local-only round has nothing to
  * propagate to, so it is hard-deleted immediately — preserving the MVP's
  * behavior for the pure-local user and avoiding a tombstone that would linger
  * with no account to sync (and reap) it away. So is any draft: drafts are never
@@ -167,8 +184,12 @@ export async function deleteRound(id: string): Promise<void> {
   const deleted = await db.transaction('rw', [...VIEWER_TABLES, db.scoreOps], async () => {
     const round = await db.rounds.get(id)
     if (!round || !(await isShown(round))) return false
+    // A restored round, or one pushed without a reply, may be on the server even
+    // though this device holds no version for it: a hard delete would not stick.
     const neverSynced =
       round.version === undefined &&
+      !round.restored &&
+      !round.sent?.length &&
       (round.status === 'draft' || round.owner === undefined || round.owner === 'local')
     if (neverSynced) await db.rounds.delete(id)
     else await db.rounds.update(id, { deletedAt: new Date().toISOString(), dirty: 1 })

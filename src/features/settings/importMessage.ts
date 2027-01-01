@@ -3,11 +3,19 @@ import type { ImportResult } from '@/db/backup'
 const count = (n: number, noun: string) => `${n} ${n === 1 ? noun : `${noun}s`}`
 
 /** What an import did, and what it left out. Names nobody (PHASE2.md §11.5). */
-export function importMessage(result: ImportResult, unreadable: number): string {
-  const { rounds, courses, keptRounds, keptCourses } = result
+export function importMessage(
+  result: Omit<ImportResult, 'keptNewer' | 'unchanged'> &
+    Partial<Pick<ImportResult, 'keptNewer' | 'unchanged'>>,
+  unreadable: number,
+): string {
+  const { rounds, courses, keptRounds, keptCourses, keptNewer, unchanged } = result
   const restored = [count(rounds, 'round')]
-  if (courses) restored.push(`${courses} courses`)
+  if (courses) restored.push(count(courses, 'course'))
   let text = `Restored ${restored.join(' and ')}.`
+  if (keptNewer) {
+    text += ` Kept ${count(keptNewer, 'newer or saved round')} already on this device.`
+  }
+  if (unchanged) text += ` ${count(unchanged, 'round')} already up to date.`
   const kept: string[] = []
   if (keptRounds) kept.push(count(keptRounds, 'round'))
   if (keptCourses) kept.push(count(keptCourses, 'course'))

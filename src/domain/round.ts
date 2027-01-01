@@ -182,3 +182,26 @@ export function computeRoundStats(holes: HoleEntry[]): RoundStats {
     puttsKnown,
   }
 }
+
+/** A change to one hole, addressed by its position in the round. */
+export interface HolePatch {
+  index: number
+  patch: Partial<HoleEntry>
+}
+
+/**
+ * Apply patches in order, keeping GIR consistent with score+putts. Patches set
+ * values (never increment), so applying one twice is harmless.
+ */
+export function applyHolePatches(holes: HoleEntry[], patches: HolePatch[]): HoleEntry[] {
+  return patches.reduce(
+    (acc, { index, patch }) =>
+      acc.map((h, i) => {
+        if (i !== index) return h
+        const merged: HoleEntry = { ...h, ...patch }
+        merged.gir = deriveGir(merged.par, merged.score, merged.putts)
+        return merged
+      }),
+    holes,
+  )
+}

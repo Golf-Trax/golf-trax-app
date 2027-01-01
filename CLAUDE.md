@@ -80,6 +80,10 @@ Code is organized by responsibility, and the dependency direction matters:
 - **`src/store/activeRound.ts`** — Zustand store holding the round currently being
   entered in memory for snappy input, auto-saving every mutation to IndexedDB so a
   refreshed/closed app resumes the draft losslessly.
+  **Nothing may write a whole round back from memory** — the row also changes
+  underneath the screen (save, notes, restore, sync, another tab). Edit via
+  field-level patches inside a transaction (`updateHolesInRound`); `db/unsaved.ts`
+  stashes writes still in flight on `pagehide` and replays them at next start.
 - **`src/api/`** — the GolfCourseAPI client (course search/lookup).
 - **`src/sync/`** — the client sync engine (Dexie + fetch glue that composes the
   pure decisions from `domain/sync.ts`).
@@ -112,6 +116,11 @@ are recomputed on every write.
 
 **Never set `VITE_GOLF_API_KEY` in a production build** — it would inline the key
 into the public bundle. Production always runs in proxy mode.
+
+The supplier's free plan is a few dozen requests a day, so the proxy routes never
+forward blindly: `api/src/course-lookup.js` serves from cache, shares identical
+in-flight requests, and enforces a per-network limit and a global daily budget
+(see DEPLOY.md). Keep any new supplier call behind it.
 
 ### Analytics (optional, build-time gated)
 
@@ -178,7 +187,7 @@ Two property-side requirements the code can't enforce:
 ### Sync engine (Phase 2) — client/server lockstep
 
 This is the subtle part. The reconciliation rules (last-write-wins by
-server-stamped `version`, delete-wins, tombstones, cursor staleness) exist in
+server-stamped `version`, delete-wins, tombstones, device staleness) exist in
 **two ports that must stay in lockstep**:
 
 - `src/domain/sync.ts` (client, TypeScript)
@@ -196,9 +205,13 @@ Sync invariants worth knowing before touching this area (full spec in
 - **Only completed rounds sync**; drafts stay device-local.
 - `Round.dirty` is stored as `0 | 1`, not a boolean, because **Dexie cannot index
   booleans** (the push query is `where('dirty').equals(1)`).
-- `owner` is `'local'` for pre-sign-in rounds; on first push after sign-in they're
-  adopted into the account. **Logout clears account-owned rounds but keeps
+- `owner` is `'local'` for pre-sign-in rounds; they're adopted into the account
+  when first pushed (even if no reply arrives), and a round saved while signed in
+  is that account's at once. **Logout clears account-owned rounds but keeps
   `owner === 'local'`** — this is what makes sign-out safe on a shared device.
+  It never silently drops unpushed changes (§11.5).
+- **An unpushed edit is never discarded** by a pull: if it loses, it is kept as a
+  copy under a new id (§11.2).
 - The user id **always** comes from the verified JWT `sub`, never from the request
   body. The server stamps every server-owned field (`version`,
   `serverUpdatedAt`, `serverTs`).

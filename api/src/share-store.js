@@ -11,7 +11,6 @@
  */
 
 const crypto = require('node:crypto')
-const { CosmosClient } = require('@azure/cosmos')
 
 let client
 let database
@@ -31,7 +30,7 @@ function getDatabase() {
     if (!endpoint || !key) {
       throw new CosmosConfigError('COSMOS_ENDPOINT / COSMOS_KEY app settings are not configured')
     }
-    client = client || new CosmosClient({ endpoint, key })
+    client = client || new (require('@azure/cosmos').CosmosClient)({ endpoint, key })
     database = client.database(databaseId)
   }
   return database
@@ -67,10 +66,30 @@ function hashToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex')
 }
 
+/**
+ * What one caller is counted by. An IPv6 customer holds a whole /64 and can use
+ * a new address for every request, so IPv6 is counted by that prefix.
+ */
+function networkKey(ip) {
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip)
+  if (mapped) return mapped[1]
+  if (!ip.includes(':')) return ip
+  const [head, tail] = ip.split('%')[0].split('::')
+  const groups = head.split(':').filter(Boolean)
+  if (tail !== undefined) {
+    const rest = tail.split(':').filter(Boolean)
+    groups.push(...Array(Math.max(0, 8 - groups.length - rest.length)).fill('0'), ...rest)
+  }
+  return groups
+    .slice(0, 4)
+    .map((g) => parseInt(g, 16).toString(16))
+    .join(':')
+}
+
 /** IPs are hashed before storage — rate limiting needs identity, not the address. */
 function hashIp(ip) {
   const salt = process.env.SHARE_IP_SALT || 'golftrax-share'
-  return crypto.createHash('sha256').update(`${salt}:${ip}`).digest('hex').slice(0, 32)
+  return crypto.createHash('sha256').update(`${salt}:${networkKey(ip)}`).digest('hex').slice(0, 32)
 }
 
 const RATE_LIMIT_PER_HOUR = Number(process.env.SHARE_RATE_LIMIT || 20)

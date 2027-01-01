@@ -13,8 +13,8 @@ import {
 } from './accountDeletion'
 import { allowSync, forgetAccount, isSyncStopped, stopSync } from './controller'
 import { readDeletionIntent } from './deletionIntent'
-import { hasUnsaved, pushableRounds, versionOf } from '@/domain/sync'
-import { clearAccountRounds, sync, type GetToken } from './syncClient'
+import { hasUnsaved, pushableRounds } from '@/domain/sync'
+import { clearAccountRounds, sync, wouldBeLost, type GetToken } from './syncClient'
 import type { SyncStatus } from './syncStore'
 
 const SYNC_BUDGET_MS = 10_000
@@ -44,7 +44,7 @@ async function atRisk(userId: string): Promise<Omit<SignOutCheck, 'erases'>> {
   const live = rounds.filter((r) => !r.deletedAt)
   const finished = live.filter((r) => r.status === 'complete')
   // The deletion of a round the server never had changes nothing.
-  const deletes = rounds.filter((r) => r.deletedAt && versionOf(r) > 0)
+  const deletes = rounds.filter((r) => r.deletedAt && wouldBeLost(r))
   // Only a refusal leaves something unsaved unqueued.
   const queued = (list: Round[]) => list.filter((r) => r.dirty === 1).length
   return {
@@ -96,26 +96,32 @@ export async function checkSignOut(account: AccountHandle): Promise<SignOutCheck
 /**
  * Sign out, whatever {@link checkSignOut} found. The rounds and the sign-in are off
  * the disk before `logout` changes anything on screen. Rejects, still signed in, if
- * that fails.
+ * that fails. With `keepIfUnsaved`, for when there was nothing to ask about, it
+ * resolves false, still signed in, if something has been saved since the check.
  */
 export async function completeSignOut(
   account: AccountHandle,
   logout: () => void | Promise<void>,
-): Promise<void> {
+  { keepIfUnsaved = false } = {},
+): Promise<boolean> {
   const { userId } = account
   const choice = await readDeletionIntent(userId)
   if (choice) {
     await finishDeletionHere(account, choice)
-    return
+    return true
   }
   // Or one could start before `logout` is done, and pull the rounds back.
   stopSync(userId)
   try {
-    await clearAccountRounds(userId)
+    if (await clearAccountRounds(userId, { keepIfUnsaved })) {
+      allowSync(userId)
+      return false
+    }
   } catch (err) {
     allowSync(userId)
     throw err
   }
   await logout()
   forgetAccount(userId)
+  return true
 }

@@ -16,22 +16,61 @@
 const ROUND_LENGTHS = ['front9', 'back9', '18']
 const ROUND_STATUSES = ['draft', 'complete']
 
+/**
+ * Numeric limits. Each sits well beyond anything the app can produce (numpad
+ * scores 1-20, putt chips 0-5), because a refused round doesn't sync. Score and
+ * putt limits are kept in lockstep with src/domain/backup.ts.
+ */
+const MAX_HOLES = 18
+const MAX_SCORE = 99
+const MAX_PUTTS = 20
+/**
+ * Course details snapshotted onto a hole. Manual course entry lets a golfer type
+ * any handicap or yardage, so these are clamped rather than refused.
+ */
+const MAX_PAR = 20
+const MAX_HANDICAP = 99
+const MAX_YARDAGE = 9999
+
 function isObject(v) {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
 
-/** Sanitize one hole; the four snapshot fields are required finite numbers. */
-function sanitizeHole(h) {
+function isIntInRange(v, lo, hi) {
+  return Number.isInteger(v) && v >= lo && v <= hi
+}
+
+function clampInt(v, hi) {
+  return Math.min(hi, Math.max(0, Math.round(v)))
+}
+
+/**
+ * Sanitize one hole; the four snapshot fields are required finite numbers.
+ * An impossible score or putt count refuses the hole, unless `lenient`, where it
+ * is dropped instead. A score of 0 means unset, as on the numpad.
+ */
+function sanitizeHole(h, lenient) {
   if (!isObject(h)) return null
   const { holeNumber, par, handicap, yardage, score, fairwayHit, putts, gir } = h
-  if (!Number.isFinite(holeNumber)) return null
+  if (!isIntInRange(holeNumber, 1, MAX_HOLES)) return null
   if (!Number.isFinite(par)) return null
   if (!Number.isFinite(handicap)) return null
   if (!Number.isFinite(yardage)) return null
-  const clean = { holeNumber, par, handicap, yardage }
-  if (Number.isFinite(score)) clean.score = score
+  const clean = {
+    holeNumber,
+    par: clampInt(par, MAX_PAR),
+    handicap: clampInt(handicap, MAX_HANDICAP),
+    yardage: clampInt(yardage, MAX_YARDAGE),
+  }
+  if (Number.isFinite(score) && score !== 0) {
+    if (isIntInRange(score, 1, MAX_SCORE)) clean.score = score
+    else if (!lenient) return null
+  }
   if (typeof fairwayHit === 'boolean') clean.fairwayHit = fairwayHit
-  if (Number.isFinite(putts)) clean.putts = putts
+  if (Number.isFinite(putts)) {
+    if (isIntInRange(putts, 0, MAX_PUTTS)) clean.putts = putts
+    else if (!lenient) return null
+  }
   if (typeof gir === 'boolean') clean.gir = gir
   return clean
 }
@@ -40,6 +79,8 @@ function sanitizeHole(h) {
  * Validate + sanitize a pushed round. Returns a clean content record (no
  * server-owned or client-local fields) or null if it is structurally invalid.
  * `deletedAt` is preserved when present (tombstones are pushed like any round).
+ * A tombstone is never refused over its hole values: that would leave the
+ * deletion unable to sync and the round alive on other devices.
  */
 function validateRound(v) {
   if (!isObject(v)) return null
@@ -81,11 +122,13 @@ function validateRound(v) {
   if (typeof date !== 'string') return null
   if (!Array.isArray(holes)) return null
 
+  const deleted = typeof deletedAt === 'string'
+  if (!deleted && holes.length > MAX_HOLES) return null
   const cleanHoles = []
-  for (const h of holes) {
-    const clean = sanitizeHole(h)
-    if (!clean) return null // a single corrupt hole invalidates the round
-    cleanHoles.push(clean)
+  for (const h of holes.slice(0, MAX_HOLES)) {
+    const clean = sanitizeHole(h, deleted)
+    if (clean) cleanHoles.push(clean)
+    else if (!deleted) return null // a single corrupt hole invalidates the round
   }
 
   const round = {
@@ -102,8 +145,11 @@ function validateRound(v) {
     updatedAt: typeof updatedAt === 'string' ? updatedAt : date,
   }
   if (typeof notes === 'string') round.notes = notes
-  if (Number.isFinite(totalScore)) round.totalScore = totalScore
-  if (Number.isFinite(totalPar)) round.totalPar = totalPar
+  // Totals are derived from the holes, never taken on trust.
+  if (Number.isFinite(totalScore)) {
+    round.totalScore = cleanHoles.reduce((sum, h) => sum + (h.score || 0), 0)
+  }
+  if (Number.isFinite(totalPar)) round.totalPar = cleanHoles.reduce((sum, h) => sum + h.par, 0)
   if (typeof deletedAt === 'string') round.deletedAt = deletedAt
   return round
 }

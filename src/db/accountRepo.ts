@@ -161,6 +161,10 @@ export async function moveSignIn(): Promise<void> {
 }
 
 let moving: Promise<void> | null = null
+let moved = false
+
+/** Whether {@link accountReady} has already resolved, so there is nothing to wait for. */
+export const accountSettled = () => moved
 
 /** Await before opening a transaction that reads any of these rows. */
 export function accountReady(): Promise<void> {
@@ -168,6 +172,10 @@ export function accountReady(): Promise<void> {
   moving ??= (oldKeys().length === 0
     ? Promise.resolve()
     : new Promise<void>((done, fail) => setTimeout(() => void moveSignIn().then(done, fail)))
+  ).then(
+    () => {
+      moved = true
+    },
   ).catch((err) => {
     moving = null
     throw err

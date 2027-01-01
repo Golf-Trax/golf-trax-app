@@ -245,12 +245,15 @@ describe('a backup', () => {
   it('keeps what the same account’s server already has', async () => {
     await signIn(A)
     await restore([file({ owner: A, version: 3 })])
-    expect(await db.rounds.get(VECTOR_SEED.id)).toMatchObject({ owner: A, version: 3, dirty: 0 })
+    expect(await db.rounds.get(VECTOR_SEED.id)).toMatchObject({ owner: A, version: 3, dirty: 1 })
   })
 
   it('is unchanged for someone with no account', async () => {
     await restore([file({ owner: 'local' })])
-    expect(await db.rounds.get(VECTOR_SEED.id)).toEqual(file({ owner: 'local' }))
+    // The two marks are local to sync: a restored round may already be in some cloud.
+    expect(await db.rounds.get(VECTOR_SEED.id)).toEqual(
+      file({ owner: 'local', dirty: 1, restored: 1 }),
+    )
   })
 
   it('of an account, restored signed out, is this device’s own; its deletes are ignored', async () => {
