@@ -1,9 +1,19 @@
-"""Pack finished courses for the try-it page: python site.py <finished courses> [more folders]. Output folder: $PREVIEW_OUT"""
+"""Pack finished courses for the try-it page: python site.py <finished courses> [more folders]. Output folder: $PREVIEW_OUT
+A course in several folders is taken from the last one. Packed courses are kept in $PREVIEW_CACHE, if set, and reused while newer than their source."""
 import json,glob,os,sys
 from multiprocessing import Pool
 from compact import compact
 P=os.environ.get('PREVIEW_OUT','preview_out');MAX=2_500_000
+K=os.environ.get('PREVIEW_CACHE')
 def one(f):
+    c=K and f'{K}/{os.path.basename(f)}'
+    if c and os.path.exists(c) and os.path.getmtime(c)>os.path.getmtime(f):return tuple(json.load(open(c)) or ()) or None
+    r=pack(f)
+    if c:
+        with open(c+'.part','w') as o:json.dump(r,o)
+        os.replace(c+'.part',c)
+    return r
+def pack(f):
     m=json.load(open(f))
     if m.get('held') or sum('d' not in g for g in m.get('greens',[]))<9:return
     home=m['id'].startswith(('46bb9424','256e75d3'))
@@ -11,7 +21,7 @@ def one(f):
 if __name__=='__main__':
     os.makedirs(P+'/p',exist_ok=True)
     for f in glob.glob(P+'/p/*.json'):os.remove(f)
-    with Pool(3) as q:R=sorted(r for r in q.imap_unordered(one,[f for d in sys.argv[1:] for f in glob.glob(d+'/*.json')],32) if r)
+    with Pool(3) as q:R=sorted(r for r in q.imap_unordered(one,list({os.path.basename(f):f for d in sys.argv[1:] for f in glob.glob(d+'/*.json')}.values()),32) if r)
     idx=[];buf=[];size=0;cnt={};cur=None
     def flush():
         global buf,size
