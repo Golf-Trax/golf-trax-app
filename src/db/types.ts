@@ -112,6 +112,12 @@ export interface Round {
    */
   restored?: 1
   /**
+   * The server would not accept this round as it is, so it exists only on this
+   * device and the golfer is told so. Cleared when a push is accepted.
+   * Local-only; never sent.
+   */
+  refused?: 1
+  /**
    * `updatedAt` of each copy pushed without an accepted reply yet. Lets a pull
    * recognise our own write (lost reply) instead of treating it as another
    * device's edit. Local-only; never sent.

@@ -33,6 +33,7 @@ export function asRestoredCopy(round: Round): Round {
   delete copy.deletedAt
   delete copy.version
   delete copy.serverUpdatedAt
+  delete copy.refused
   delete copy.sent
   return copy
 }
@@ -117,6 +118,8 @@ function mergeLive(local: Round, incoming: Round, now: string): RoundMerge {
     // Sync bookkeeping stays the device's. A higher version on the incoming
     // copy means it descends from a later server write, so that is its base.
     next.owner = local.owner
+    if (local.refused) next.refused = local.refused
+    else delete next.refused
     if (local.sent) next.sent = local.sent
     const version = Math.max(local.version ?? 0, incoming.version ?? 0)
     if (version > 0) next.version = version

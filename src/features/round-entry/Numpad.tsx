@@ -36,7 +36,8 @@ export function Numpad({ value, onChange, par, max = 20 }: NumpadProps) {
   }
 
   function pressDigit(d: number) {
-    const base = touched ? buffer : ''
+    // A lone 0 is not a score, so the next digit replaces it rather than making "07".
+    const base = touched && buffer !== '0' ? buffer : ''
     let next = `${base}${d}`
     // Cap at two digits and at the configured max.
     if (next.length > 2) next = String(d)

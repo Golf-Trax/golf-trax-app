@@ -18,6 +18,8 @@ export async function seedRound(
     date?: string
     /** Strokes over par on every hole. */
     over?: number
+    /** As left by a server that would not accept the round. */
+    refused?: boolean
   },
 ) {
   const holeCount = opts.holeCount ?? 9
@@ -29,7 +31,7 @@ export async function seedRound(
   })
 
   await page.evaluate(
-    ({ id, status, holeCount, date, over }) =>
+    ({ id, status, holeCount, date, over, refused }) =>
       new Promise<void>((resolve, reject) => {
         const open = indexedDB.open('golftrax')
         open.onerror = () => reject(open.error)
@@ -50,6 +52,7 @@ export async function seedRound(
             updatedAt: date,
             dirty: 0,
             owner: 'local',
+            ...(refused ? { refused: 1 } : {}),
             // Every hole scored, so the round is shareable.
             holes: pars.map((par, i) => ({
               holeNumber: i + 1,
@@ -74,6 +77,7 @@ export async function seedRound(
       holeCount,
       date: opts.date ?? '2026-08-15T12:00:00.000Z',
       over: opts.over ?? 1,
+      refused: opts.refused ?? false,
     },
   )
 }

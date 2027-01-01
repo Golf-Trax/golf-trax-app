@@ -3,7 +3,7 @@ import 'fake-indexeddb/auto'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { db } from './db'
 import { updateHolesInRound, updateRoundNotes } from './roundsRepo'
-import { recoverUnsaved, saveHolePatch, saveNotes, stashUnsaved } from './unsaved'
+import { recoverUnsaved, saveHolePatch, saveNotes, saveRoundFinal, stashUnsaved } from './unsaved'
 import type { Round } from './types'
 
 /**
@@ -108,5 +108,99 @@ describe('replaying the stash', () => {
     await recoverUnsaved()
     expect((await row()).holes[0].score).toBe(5)
     expect((await row()).notes).toBe('start')
+  })
+})
+
+describe('a save cut off by closing the app', () => {
+  it('finishes at the next start, even if no pagehide ever fired', async () => {
+    const spy = vi.spyOn(db, 'transaction').mockImplementationOnce(never)
+    void saveRoundFinal(id)
+    spy.mockRestore()
+    expect((await row()).status).toBe('draft')
+    await recoverUnsaved()
+    expect((await row()).status).toBe('complete')
+    expect(store.size).toBe(0)
+  })
+
+  it('survives another edit of the same round being saved meanwhile', async () => {
+    const spy = vi.spyOn(db, 'transaction').mockImplementationOnce(never)
+    void saveRoundFinal(id)
+    spy.mockRestore()
+    saveNotes(id, 'later', 'start')
+    await settle()
+    await recoverUnsaved()
+    expect((await row()).status).toBe('complete')
+  })
+
+  it('leaves nothing behind once saved, or once the golfer is told it failed', async () => {
+    await saveRoundFinal(id)
+    expect((await row()).status).toBe('complete')
+    expect(store.size).toBe(0)
+
+    const spy = vi.spyOn(db, 'transaction').mockRejectedValueOnce(new Error('quota') as never)
+    await expect(saveRoundFinal(id)).rejects.toThrow('quota')
+    spy.mockRestore()
+    expect(store.size).toBe(0)
+  })
+
+  it('does not bring back or save a round deleted since', async () => {
+    const spy = vi.spyOn(db, 'transaction').mockImplementationOnce(never)
+    void saveRoundFinal(id)
+    spy.mockRestore()
+    await db.rounds.update(id, { deletedAt: '2026-07-02T00:00:00.000Z' })
+    await recoverUnsaved()
+    expect((await row()).status).toBe('draft')
+  })
+})
+
+describe('a long burst of typing', () => {
+  const stashed = () => JSON.parse(store.get('golftrax.unsaved')!)[id]
+  const type = (text: string, before: string) => {
+    let last = before
+    for (const ch of text) {
+      saveNotes(id, last + ch, last)
+      last += ch
+    }
+    return last
+  }
+
+  it('keeps a bounded history and still recovers the whole note', async () => {
+    const spy = vi.spyOn(db.rounds, 'update').mockImplementation(never)
+    const typed = type('x'.repeat(500), 'start')
+    stashUnsaved()
+    spy.mockRestore()
+    expect(stashed().notesWas.length).toBeLessThanOrEqual(25)
+    await recoverUnsaved()
+    expect((await row()).notes).toBe(typed)
+  })
+
+  it('forgets values once a later one is committed', async () => {
+    const typed = type('abc', 'start')
+    await settle()
+    const spy = vi.spyOn(db.rounds, 'update').mockImplementation(never)
+    type('de', typed)
+    stashUnsaved()
+    spy.mockRestore()
+    expect(stashed().notesWas).toEqual([typed, `${typed}d`])
+    await recoverUnsaved()
+    expect((await row()).notes).toBe(`${typed}de`)
+  })
+
+  it('keeps later keystrokes when an earlier write of the same text commits', async () => {
+    const real = db.rounds.update.bind(db.rounds)
+    const spy = vi
+      .spyOn(db.rounds, 'update')
+      .mockImplementationOnce(((key: string, changes: object) => real(key, changes)) as never)
+      .mockImplementation(never)
+    saveNotes(id, 'a', 'start')
+    saveNotes(id, 'ab', 'a')
+    saveNotes(id, 'a', 'ab')
+    await settle()
+    // Only the second write lands before the page goes.
+    await real(id, { notes: 'ab' })
+    stashUnsaved()
+    spy.mockRestore()
+    await recoverUnsaved()
+    expect((await row()).notes).toBe('a')
   })
 })

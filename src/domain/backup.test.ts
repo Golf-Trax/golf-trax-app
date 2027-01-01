@@ -326,3 +326,20 @@ describe('parseBackup numeric limits', () => {
     expect(round.totalScore).toBe(25)
   })
 })
+
+describe('the refused-by-server mark', () => {
+  const parse = (refused: unknown) =>
+    parseBackup(
+      JSON.stringify(
+        buildBackup(
+          { courses: [], rounds: [round({ refused } as Partial<Round>)], profile: null },
+          '2026-07-28T00:00:00.000Z',
+        ),
+      ),
+    ).backup.data.rounds[0]
+
+  it('survives a backup round-trip, and junk is dropped', () => {
+    expect(parse(1).refused).toBe(1)
+    expect(parse('yes')).not.toHaveProperty('refused')
+  })
+})

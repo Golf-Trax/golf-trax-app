@@ -29,7 +29,7 @@ const MS_PER_DAY = 86_400_000
 export const SYNC_PAGE_LIMIT = 100
 
 /** A round as it travels over the wire — local-only bookkeeping stripped. */
-export type SyncRound = Omit<Round, 'dirty' | 'owner' | 'restored' | 'sent'>
+export type SyncRound = Omit<Round, 'dirty' | 'owner' | 'restored' | 'refused' | 'sent'>
 
 /** The minimal server-owned facts a reconciliation decision needs. */
 export interface Versioned {
@@ -242,6 +242,7 @@ export function reconcilePushAck(
   }
   // The server holds it now, so any later delete is a deliberate one.
   delete next.restored
+  delete next.refused
   delete next.sent
   if (unchanged) next.dirty = 0
   return next
@@ -254,7 +255,7 @@ export function reconcilePushAck(
  * The device now holds the only copy of this state, so the round becomes
  * `owner = 'local'`: sign-out (§11.5) and full resync (§11.3) both delete
  * account-owned rounds on the assumption the server has them. Signing in again
- * re-offers it (§6.4). Returns null when the round changed mid-flight — it stays
+ * re-offers it (§6.4). It is marked `refused` so the UI can say so. Returns null when the round changed mid-flight — it stays
  * dirty so the newer edit gets its own verdict.
  */
 export function reconcilePushReject(
@@ -263,7 +264,7 @@ export function reconcilePushReject(
 ): Round | null {
   const unchanged =
     current.updatedAt === pushedSnapshot.updatedAt && current.deletedAt === pushedSnapshot.deletedAt
-  return unchanged ? { ...current, owner: 'local', dirty: 0 } : null
+  return unchanged ? { ...current, owner: 'local', dirty: 0, refused: 1 } : null
 }
 
 // --- Selection & payload helpers -----------------------------------------
@@ -293,6 +294,7 @@ export function toSyncPayload(round: Round): SyncRound {
   delete copy.dirty
   delete copy.owner
   delete copy.restored
+  delete copy.refused
   delete copy.sent
   return copy as SyncRound
 }

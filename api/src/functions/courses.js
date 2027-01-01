@@ -21,6 +21,6 @@ app.http('courses', {
     if (!id || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) return json(400, { error: 'Invalid course id.' })
     // Hand-entered courses have negative ids; the supplier has none of them.
     if (/^-\d+$/.test(id)) return json(404, { error: 'Course not found.' })
-    return courseLookup.lookup({ kind: 'course', value: id, ip: proxyClientIp(request), context })
+    return courseLookup.lookup({ kind: 'course', value: id, ip: proxyClientIp(request, context), context })
   },
 })

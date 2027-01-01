@@ -209,3 +209,42 @@ test('an edit lost by a closed tab never replaces a later one', async ({ page, c
   await expect(other.getByLabel('Score 8')).toBeVisible()
   expect((await storedRound(other)).holes[0].score).toBe(8)
 })
+
+test('a round stays saved when the app closes before the save lands', async ({ page }) => {
+  await openFromEntry(page)
+  // Hold the rounds store busy so the save is still queued when the page goes.
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        const open = indexedDB.open('golftrax')
+        open.onsuccess = () => {
+          const store = open.result.transaction('rounds', 'readwrite').objectStore('rounds')
+          const spin = () => (store.count().onsuccess = spin)
+          spin()
+          resolve()
+        }
+      }),
+  )
+  await button(page, 'Save round').click()
+  await expect(page.getByText('Round saved')).toBeHidden()
+  await page.reload()
+
+  await expect.poll(async () => (await storedRound(page)).status).toBe('complete')
+  await expect(button(page, 'Done')).toBeVisible()
+})
+
+test('a round the server refused says so in history and on the round', async ({ page }) => {
+  await seedRound(page, { id: ID, status: 'complete', refused: true })
+  await page.goto('/rounds')
+  await expect(page.getByText('Not synced')).toBeVisible()
+  await button(page, 'Pine Ridge Golf Club round').click()
+  await expect(page.getByText('This round isn’t synced')).toBeVisible()
+})
+
+test('typing 0 then 7 on the numpad shows 7', async ({ page }) => {
+  await seedRound(page, { id: ID, status: 'draft' })
+  await page.goto(`/round/${ID}`)
+  await button(page, '0').click()
+  await button(page, '7').click()
+  await expect(page.getByLabel('Score 7', { exact: true })).toHaveText('7')
+})

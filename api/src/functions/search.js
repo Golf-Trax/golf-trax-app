@@ -21,7 +21,7 @@ app.http('search', {
     return courseLookup.lookup({
       kind: 'search',
       value: query,
-      ip: proxyClientIp(request),
+      ip: proxyClientIp(request, context),
       context,
     })
   },

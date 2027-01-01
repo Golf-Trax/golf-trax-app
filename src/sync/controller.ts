@@ -93,3 +93,23 @@ export async function clearForSignOut(
     if (remaining !== 0) setSyncContext(getToken, userId)
   }
 }
+
+export type SignOutOutcome =
+  | { status: 'cleared' }
+  | { status: 'unsynced'; rounds: number }
+  | { status: 'failed' }
+
+/** {@link clearForSignOut} for the UI: a failure is an outcome to show, not a throw. */
+export async function signOutDevice(
+  getToken: GetToken,
+  userId: string,
+  options: { discardUnsynced?: boolean } = {},
+): Promise<SignOutOutcome> {
+  try {
+    const rounds = await clearForSignOut(getToken, userId, options)
+    return rounds ? { status: 'unsynced', rounds } : { status: 'cleared' }
+  } catch (err) {
+    console.error('Failed to clear the account from this device', err)
+    return { status: 'failed' }
+  }
+}
