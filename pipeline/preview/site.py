@@ -1,5 +1,6 @@
 """Pack finished courses for the try-it page: python site.py <finished courses> [more folders]. Output folder: $PREVIEW_OUT
-A course in several folders is taken from the last one. Packed courses are kept in $PREVIEW_CACHE, if set, and reused while newer than their source."""
+A course in several folders is taken from the last one. Packed courses are kept in $PREVIEW_CACHE, if set, and reused while newer than their source.
+$PREVIEW_SKIP, if set, is a text file of course ids to leave out, such as courses that have closed (closed/apply.py writes closed_ids.txt)."""
 import json,glob,os,sys
 from multiprocessing import Pool
 from compact import compact
@@ -19,9 +20,10 @@ def pack(f):
     home=m['id'].startswith(('46bb9424','256e75d3'))
     return ('home' if home else m['state'],round(m['lon']),m['lat'],m['id'],m['name'] or 'Unnamed course',m['state'],json.dumps(compact(m),ensure_ascii=False,separators=(',',':')))
 if __name__=='__main__':
+    skip=set(open(os.environ['PREVIEW_SKIP']).read().split()) if os.environ.get('PREVIEW_SKIP') else set()
     os.makedirs(P+'/p',exist_ok=True)
     for f in glob.glob(P+'/p/*.json'):os.remove(f)
-    with Pool(3) as q:R=sorted(r for r in q.imap_unordered(one,list({os.path.basename(f):f for d in sys.argv[1:] for f in glob.glob(d+'/*.json')}.values()),32) if r)
+    with Pool(3) as q:R=sorted(r for r in q.imap_unordered(one,list({os.path.basename(f):f for d in sys.argv[1:] for f in glob.glob(d+'/*.json') if os.path.basename(f)[:-5] not in skip}.values()),32) if r)
     idx=[];buf=[];size=0;cnt={};cur=None
     def flush():
         global buf,size

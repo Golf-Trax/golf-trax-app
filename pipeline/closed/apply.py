@@ -18,6 +18,8 @@ def apply():
                       'note': np.where(M.year.isna(), 'no photo', np.where(M.score.isna(), 'no green could be judged', ''))})
     E = pd.read_csv(R + 'data/closed_labels.csv').drop_duplicates('id', keep='last').set_index('id').lab
     D['by_eye'] = D.course_id.map(E).map({'a': 'not a course', 'b': 'closed', 'c': 'live', 'd': 'live', 'e': 'live', 'g': 'unclear'}).fillna('')
+    gone = (D.closed & (D.by_eye != 'live')) | D.by_eye.isin(['closed', 'not a course'])          # a look by eye beats the check
+    open(R + 'data/closed_ids.txt', 'w').write('\n'.join(D.course_id[gone]))
     D.to_parquet(R + 'data/closed.parquet', index=False); D['nine'] = (M.n_good >= 9).values
     print(D.groupby(['source', 'nine']).closed.agg(['size', 'sum', 'mean']).round(4), D.note.value_counts().to_dict(), sep='\n')
 
