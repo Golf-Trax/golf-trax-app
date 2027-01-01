@@ -8,6 +8,7 @@ import { sync, prepareMerge, clearAccountRounds, reapTombstones } from './syncCl
 import { setSyncUser } from './syncState'
 import { useSyncStore } from './syncStore'
 import { importBackup } from '@/db/backup'
+import { useActiveRound } from '@/store/activeRound'
 
 /**
  * Integration tests for the sync engine glue (Dexie + fetch), which the pure
@@ -592,6 +593,67 @@ describe('restoring a backup, then syncing', () => {
     const stored = server.docs.get('r1')!
     server.seed({ ...stored, version: stored.version + 1, deletedAt: '2026-07-20T00:00:00.000Z' })
     await sync(getToken, USER)
-    expect(await live()).toEqual([])
+    expect(await live()).toEqual([])  })
+})
+
+describe('edits made while sync is running', () => {
+  /** Run `during` after the server has accepted the first push, before the ack lands. */
+  function interruptPush(during: () => Promise<unknown>) {
+    const inner = global.fetch
+    let done = false
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const res = await inner(input, init)
+      if (!done && String(input).includes('/api/sync/push')) {
+        done = true
+        await during()
+      }
+      return res
+    }) as unknown as typeof fetch
+  }
+
+  it('keeps a score tapped mid-push and pushes it next time', async () => {
+    await db.rounds.add(round({ id: 'r1' }))
+    await useActiveRound.getState().load('r1')
+    interruptPush(async () => {
+      vi.setSystemTime(NOW_MS + 1000)
+      useActiveRound.getState().patchHole(0, { score: 3 })
+    })
+    await sync(getToken, USER)
+    expect(await db.rounds.get('r1')).toMatchObject({ dirty: 1, version: 1 })
+
+    // The tap after the ack must not roll back the version the ack recorded.
+    useActiveRound.getState().patchHole(0, { putts: 1 })
+    await sync(getToken, USER)
+    await sync(getToken, USER)
+    expect((await db.rounds.get('r1'))?.holes[0]).toMatchObject({ score: 3, putts: 1 })
+    expect((server.docs.get('r1')?.holes as Round['holes'])[0]).toMatchObject({ score: 3, putts: 1 })
+    useActiveRound.getState().clear()
+  })
+
+  it('keeps an edit dirty when the server rejects the older copy as invalid', async () => {
+    await db.rounds.add(round({ id: 'bad' }))
+    global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const push = String(input).includes('/api/sync/push')
+      if (push) await db.rounds.update('bad', { notes: 'edited', updatedAt: 'later' })
+      return {
+        ok: true,
+        status: 200,
+        json: async () =>
+          push ? { results: [{ id: 'bad', invalid: true }] } : { rounds: [], maxTs: 0 },
+      } as unknown as Response
+    }) as unknown as typeof fetch
+    await sync(getToken, USER)
+    expect((await db.rounds.get('bad'))?.dirty).toBe(1)
+  })
+
+  it('keeps an unpushed edit through a full resync', async () => {
+    await setSyncUser(USER)
+    await db.syncState.put({ id: 'sync', userId: USER, lastPulledTs: server.nowMs - 91 * 86_400_000 })
+    await db.rounds.add(round({ id: 'r1', owner: USER, version: 1, dirty: 1 }))
+    // The push is rejected (server holds a newer base), leaving the edit pending,
+    // and the resync that follows must not delete a row the server can't return.
+    server.push = () => ({ results: [] })
+    await sync(getToken, USER)
+    expect(await db.rounds.get('r1')).toBeDefined()
   })
 })

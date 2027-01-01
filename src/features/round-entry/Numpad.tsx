@@ -17,6 +17,17 @@ interface NumpadProps {
 export function Numpad({ value, onChange, par, max = 20 }: NumpadProps) {
   const [buffer, setBuffer] = useState<string>(value?.toString() ?? '')
   const [touched, setTouched] = useState(false)
+  const [seenValue, setSeenValue] = useState(value)
+
+  // The score can change underneath us (another tab, sync, restore). Drop the
+  // typed buffer then, so the next press can't build on an out-of-date number.
+  if (value !== seenValue) {
+    setSeenValue(value)
+    if (value !== (Number(buffer) >= 1 ? Number(buffer) : undefined)) {
+      setBuffer(value?.toString() ?? '')
+      setTouched(false)
+    }
+  }
 
   function commit(next: string) {
     setBuffer(next)

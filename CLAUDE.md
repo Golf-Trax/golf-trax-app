@@ -80,6 +80,10 @@ Code is organized by responsibility, and the dependency direction matters:
 - **`src/store/activeRound.ts`** — Zustand store holding the round currently being
   entered in memory for snappy input, auto-saving every mutation to IndexedDB so a
   refreshed/closed app resumes the draft losslessly.
+  **Nothing may write a whole round back from memory** — the row also changes
+  underneath the screen (save, notes, restore, sync, another tab). Edit via
+  field-level patches inside a transaction (`updateHolesInRound`); `db/unsaved.ts`
+  stashes writes still in flight on `pagehide` and replays them at next start.
 - **`src/api/`** — the GolfCourseAPI client (course search/lookup).
 - **`src/sync/`** — the client sync engine (Dexie + fetch glue that composes the
   pure decisions from `domain/sync.ts`).

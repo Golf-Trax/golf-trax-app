@@ -139,9 +139,10 @@ async function pullChanges(token: string, userId: string): Promise<boolean> {
 
     if (data.resync) {
       // Cursor older than the tombstone TTL (§11.3): drop this account's synced
-      // rounds and restart from 0. Local-only rounds are preserved.
+      // rounds and restart from 0. Local-only rounds and rounds with unpushed
+      // edits are preserved.
       await db.transaction('rw', db.rounds, db.syncState, async () => {
-        await db.rounds.filter((r) => r.owner === userId).delete()
+        await db.rounds.filter((r) => r.owner === userId && r.dirty !== 1).delete()
         await db.syncState.put({ id: 'sync', userId, lastPulledTs: 0 })
       })
       // Restart the run from the reset cursor.
