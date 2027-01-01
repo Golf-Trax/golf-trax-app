@@ -11,7 +11,7 @@ import {
 } from './accountDeletion'
 import { allowSync, clearSyncContext, setSyncContext, triggerSync } from './controller'
 import { readDeletionIntent, saveDeletionIntent } from './deletionIntent'
-import { clearAccountRounds, sync } from './syncClient'
+import { clearAccountRounds, settleSync, sync } from './syncClient'
 import { settleOtherAccounts } from './otherAccounts'
 import { countRevocations, retryRevocations } from './shareRevocation'
 import { checkSignOut, completeSignOut } from './signOut'
@@ -101,9 +101,10 @@ beforeEach(async () => {
   await db.shares.bulkAdd([share('synced'), share('mine')])
 })
 
-afterEach(() => {
+afterEach(async () => {
   clearSyncContext()
   allowSync(USER)
+  await settleSync(0) // or it would answer to the next test
   vi.unstubAllGlobals()
 })
 
@@ -158,7 +159,8 @@ describe('deleteAccount', () => {
     calls = []
     setSyncContext(account.getToken, USER)
     triggerSync()
-    await new Promise((r) => setTimeout(r, 20))
+    if (syncResumes) await vi.waitFor(() => expect(calls).not.toEqual([]))
+    else await new Promise((r) => setTimeout(r, 20))
     expect(calls.length > 0).toBe(syncResumes)
   })
 

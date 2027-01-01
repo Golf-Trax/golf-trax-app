@@ -15,7 +15,6 @@ import {
   pushableRounds,
   reconcilePushAck,
   toSyncPayload,
-  versionOf,
   SYNC_PAGE_LIMIT,
   TOMBSTONE_TTL_DAYS,
   type PushAck,
@@ -82,9 +81,9 @@ function store<T>(signal: AbortSignal, userId: string, write: () => Promise<T>):
 const refused = new Set<string>()
 
 /**
- * Mark for upload every completed round the server has never had: those made with
- * nobody signed in, which the first push adopts (anonymous → account merge, §6.4),
- * and `userId`'s own that it once refused, as a newer server may take them. Not
+ * Mark for upload every completed round the server lacks, wholly or in part: those
+ * made with nobody signed in, which the first push adopts (anonymous → account
+ * merge, §6.4), and `userId`'s own that it once refused, as a newer server may take them. Not
  * ones refused since this page loaded: this runs whenever the screen changes.
  */
 export async function prepareMerge(userId?: string): Promise<void> {
@@ -94,7 +93,7 @@ export async function prepareMerge(userId?: string): Promise<void> {
         r.status === 'complete' &&
         !refused.has(r.id) &&
         (r.owner === 'local' ||
-          (userId !== undefined && r.owner === userId && !r.deletedAt && versionOf(r) === 0)),
+          (userId !== undefined && r.owner === userId && !r.deletedAt && hasUnsaved(r))),
     )
     .modify({ dirty: 1 })
 }
@@ -129,9 +128,10 @@ async function pushChanges(token: string, userId: string, signal: AbortSignal): 
         if (!current) continue
         if (ack.invalid) {
           // Server rejected as structurally invalid — quarantine locally so we
-          // stop re-pushing it every cycle, but keep it visible/exportable.
+          // stop re-pushing it every cycle, but keep it visible/exportable, and
+          // remember that what it holds is only here.
           refused.add(ack.id)
-          await db.rounds.update(ack.id, { dirty: 0 })
+          await db.rounds.update(ack.id, { dirty: 0, refused: 1 })
           continue
         }
         const snap = snapshots.get(ack.id)
@@ -261,6 +261,7 @@ export async function clearAccountRounds(): Promise<void> {
 export function asLocal(round: Round): Round {
   const next: Round = { ...round, owner: 'local', dirty: 1 }
   delete next.version
+  delete next.refused
   delete next.serverUpdatedAt
   return next
 }

@@ -36,7 +36,7 @@ export function signOutWarning(
   if (refused > 0) {
     const one = refused === 1
     parts.push(
-      `${refused} finished ${one ? 'round' : 'rounds'} can’t be saved to your account, because our server didn’t accept ${one ? 'it' : 'them'}. Signing out deletes ${one ? 'it' : 'them'} for good. To keep a copy, use “Export backup” in Settings first.`,
+      `${refused} finished ${one ? 'round' : 'rounds'} can’t be fully saved to your account, because our server didn’t accept ${one ? 'it' : 'them'}. Signing out deletes what’s missing for good. To keep a copy, use “Export backup” in Settings first.`,
     )
   }
   return {

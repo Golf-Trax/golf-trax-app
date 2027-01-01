@@ -19,7 +19,7 @@ const SYNC_BUDGET_MS = 10_000
 export interface SignOutCheck {
   /** Finished rounds, wholly or partly missing from the cloud, that would be lost. */
   unsaved: number
-  /** Finished rounds the server won't take, which would be lost. No sync can save these. */
+  /** Finished rounds it won't take, or won't take the latest edit of, which would be lost. No sync can save these. */
   refused: number
   /** Rounds still being played, which would be lost. Syncing can't save these. */
   inProgress: number
@@ -32,7 +32,7 @@ async function atRisk(): Promise<Omit<SignOutCheck, 'erases'>> {
   // The deletion of a round the server never had loses nothing.
   const real = rounds.filter((r) => !r.deletedAt || versionOf(r) > 0)
   const inProgress = real.filter((r) => r.status === 'draft').length
-  // Only a refusal leaves a finished round that the server lacks unqueued.
+  // Only a refusal leaves a finished round with something unsaved unqueued.
   const refused = real.filter((r) => r.status === 'complete' && r.dirty !== 1).length
   return { unsaved: real.length - inProgress - refused, refused, inProgress }
 }

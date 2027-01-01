@@ -51,6 +51,7 @@ function claim(r: Round, owner: string): Round | null {
   if (r.deletedAt) return null
   const claimed: Round = { ...r, owner, dirty: 1 }
   delete claimed.version
+  delete claimed.refused
   delete claimed.serverUpdatedAt
   return claimed
 }

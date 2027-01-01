@@ -172,6 +172,7 @@ function validateRound(v: unknown): Round | null {
   // hand-edited or older backup can't inject a bad type via the spread above.
   round.dirty = v.dirty === 1 ? 1 : 0
   round.owner = typeof v.owner === 'string' ? v.owner : 'local'
+  if (v.refused !== 1) delete round.refused
   if (typeof v.deletedAt === 'string') round.deletedAt = v.deletedAt
   else delete round.deletedAt
   if (Number.isFinite(v.version)) round.version = v.version as number

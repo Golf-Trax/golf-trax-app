@@ -90,6 +90,12 @@ export interface Round {
    */
   dirty?: 0 | 1
   /**
+   * The server wouldn't take the last edit, so it is no longer queued (`dirty: 0`)
+   * but exists only here. Absent once the server takes the round, or its own newer
+   * copy replaces it.
+   */
+  refused?: 1
+  /**
    * Tombstone marker: ISO timestamp of a soft delete. Every read path excludes
    * rounds with `deletedAt` set (PHASE2.md §11.10); backups keep them.
    */

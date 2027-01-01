@@ -6,11 +6,13 @@ import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { saveDeletionIntent } from './deletionIntent'
 import { db } from '@/db/db'
+import { enterHoleScore } from '@/db/scoreRepo'
 import type { Round } from '@/db/types'
 import { VECTOR_SEED } from '@/domain/scoreVectors'
 import { roundFromSeed } from '@/domain/watchLink'
 import { signInAs } from '@/test/account'
 import { deleteAccount } from './accountDeletion'
+import { settleOtherAccounts } from './otherAccounts'
 import { checkSignOut } from './signOut'
 import { prepareMerge, sync } from './syncClient'
 
@@ -192,5 +194,51 @@ describe('a round the server refuses', () => {
     push = refuse
     await db.rounds.add(round())
     expect(await checkSignOut(account)).toMatchObject({ unsaved: 0, refused: 1, inProgress: 0 })
+  })
+
+  describe('when it already has an older copy', () => {
+    const held = () => db.rounds.get(VECTOR_SEED.id)
+    beforeEach(async () => {
+      push = refuse
+      await db.rounds.add(round({ version: 2, notes: 'edited' }))
+      await sync(async () => 't', A)
+    })
+
+    it('warns at sign-out that the edit would be lost', async () => {
+      expect(await held()).toMatchObject({ dirty: 0, version: 2, notes: 'edited' })
+      expect(await checkSignOut(account)).toMatchObject({ unsaved: 0, refused: 1 })
+    })
+
+    it('keeps the edit through a resync and a change of person', async () => {
+      pull = (since) =>
+        since === '0' ? { rounds: [], maxTs: 9, hasMore: false } : { resync: true }
+      await sync(async () => 't', A)
+      await settleOtherAccounts(B, 'b@test.com')
+      expect(await held()).toMatchObject({ notes: 'edited' })
+    })
+
+    it('merges rather than loses its scores when another device saves the round', async () => {
+      await enterHoleScore(VECTOR_SEED.id, 1, { score: 7 })
+      await sync(async () => 't', A) // refused again
+      pull = () => ({ rounds: [{ ...round(), version: 3 }], maxTs: 9, hasMore: false })
+      await sync(async () => 't', A)
+      expect((await held())?.holes[0].score).toBe(7)
+    })
+
+    it('offers it again next session, never sends the marker, and forgets it once saved', async () => {
+      vi.resetModules()
+      const next = await import('./syncClient')
+      let sent: Round[] = []
+      push = (body) => {
+        sent = body.rounds
+        return accept(body)
+      }
+      await next.prepareMerge(A)
+      await next.sync(async () => 't', A)
+      expect(sent).toHaveLength(1)
+      expect(sent[0]).not.toHaveProperty('refused')
+      expect(await held()).not.toHaveProperty('refused')
+      expect(await checkSignOut(account)).toMatchObject({ unsaved: 0, refused: 0 })
+    })
   })
 })

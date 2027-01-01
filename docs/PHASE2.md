@@ -163,6 +163,9 @@ Add sync bookkeeping without disturbing the existing tables:
     implementable: on logout we clear rounds whose `owner` is a userId and keep
     `owner === 'local'` rounds. It does **not** say the server has the round;
     only `version` does (`hasUnsaved` in `src/domain/sync.ts`).
+  - `refused?: 1` — the server rejected the last edit as malformed. It leaves the
+    push queue (`dirty = 0`) but is offered again once per page load, and counts as
+    unsaved at sign-out.
   - `version?: number` / `serverUpdatedAt?: string` — the last server-stamped
     version seen, used for the compare-and-clear in §11.4 and as the LWW input.
   These fields are **not** sent to the UI as round data; they drive the sync

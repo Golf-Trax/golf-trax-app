@@ -30,7 +30,7 @@ const MS_PER_DAY = 86_400_000
 export const SYNC_PAGE_LIMIT = 100
 
 /** A round as it travels over the wire — local-only bookkeeping stripped. */
-export type SyncRound = Omit<Round, 'dirty' | 'owner'>
+export type SyncRound = Omit<Round, 'dirty' | 'owner' | 'refused'>
 
 /** The minimal server-owned facts a reconciliation decision needs. */
 export interface Versioned {
@@ -45,11 +45,11 @@ export function versionOf(r: Versioned | null | undefined): number {
 
 /**
  * Whether this device holds something of the round the server doesn't: an edit not
- * yet pushed, or the whole round, if the server never stored it. Ownership says
- * nothing about this (§11.5).
+ * yet pushed, or that it refused, or the whole round, if it never stored it.
+ * Ownership says nothing about this (§11.5).
  */
 export function hasUnsaved(r: Round): boolean {
-  return r.dirty === 1 || versionOf(r) === 0
+  return r.dirty === 1 || r.refused === 1 || versionOf(r) === 0
 }
 
 function isTombstone(r: Versioned | null | undefined): boolean {
@@ -164,7 +164,7 @@ export const CLOUD_DEVICE = 'p-c10d0000'
 export function needsMerge(local: Round | null, remote: SyncRound): local is Round {
   return (
     local !== null &&
-    local.dirty === 1 &&
+    (local.dirty === 1 || local.refused === 1) &&
     !isTombstone(local) &&
     !isTombstone(remote) &&
     versionOf(remote) > versionOf(local)
@@ -291,6 +291,7 @@ export function reconcilePushAck(
     serverUpdatedAt: ack.serverUpdatedAt,
   }
   if (unchanged) next.dirty = 0
+  delete next.refused
   return next
 }
 
@@ -312,6 +313,7 @@ export function toSyncPayload(round: Round): SyncRound {
   const copy: Partial<Round> = { ...round }
   delete copy.dirty
   delete copy.owner
+  delete copy.refused
   return copy as SyncRound
 }
 

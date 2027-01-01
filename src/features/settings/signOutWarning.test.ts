@@ -23,6 +23,6 @@ it('gives each kind its own remedy', () => {
 
 it('offers a backup, not a connection, for a round the server refused', () => {
   const w = warn(0, 0, false, 1)
-  expect(w?.message).toMatch(/can’t be saved to your account.*Export backup/)
+  expect(w?.message).toMatch(/can’t be fully saved to your account.*Export backup/)
   expect(w?.message).not.toMatch(/connect|internet|sign in again/i)
 })
