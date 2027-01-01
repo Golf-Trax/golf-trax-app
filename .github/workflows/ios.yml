@@ -66,7 +66,7 @@ jobs:
     # The upload is what this needs, not the macOS tests.
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 6
+    timeout-minutes: 9
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -80,6 +80,7 @@ jobs:
           cache: gradle
           cache-dependency-path: android/scorecore/*.kts
       - run: android/gradlew -p android/scorecore installDist
+      # The time limit allows for a private repository's two-core machines: about 75 a minute.
       # New sequences on every run; a failure prints its seed, and posts the shortest
       # sequence that shows it on the check itself.
       - name: Random sequences against Swift and Kotlin
@@ -87,7 +88,7 @@ jobs:
           chmod +x swift-cli/scorecore
           python3 scripts/watch-parity.py swift-cli/scorecore \
             android/scorecore/build/install/scorecore/bin/scorecore \
-            --sequences 600 --at-least 200 --seconds 150 --shrink-seconds 45 --out parity-failure.json
+            --sequences 600 --at-least 200 --seconds 240 --shrink-seconds 45 --out parity-failure.json
       - uses: actions/upload-artifact@v4
         if: ${{ failure() }}
         with:
