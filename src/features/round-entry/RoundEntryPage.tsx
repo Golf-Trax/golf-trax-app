@@ -32,7 +32,7 @@ export function RoundEntryPage() {
     status,
     currentIndex,
     conflicts,
-    saveFailed,
+    unsaved,
     load,
     setCurrentIndex,
     patchHole,
@@ -137,9 +137,10 @@ export function RoundEntryPage() {
           </span>
           <span className="tabular-nums">{scoredLabel}</span>
         </div>
-        {saveFailed && (
+        {unsaved.length > 0 && (
           <p role="alert" className="mt-2 rounded-lg bg-red-600 px-3 py-2 text-sm font-semibold text-white">
-            Your last score was not saved. Enter it again.
+            {unsaved.length === 1 ? `Hole ${unsaved[0]} was` : `Holes ${unsaved.join(', ')} were`} not saved.
+            Enter {unsaved.length === 1 ? 'it' : 'them'} again.
           </p>
         )}
       </header>

@@ -40,7 +40,7 @@ function parseSaved(id: string, text: string): Saved | null {
   try {
     const raw = JSON.parse(text) as { v?: unknown; round?: Round; ops?: unknown }
     const { round } = raw
-    if (raw.v !== VERSION || !round || round.id !== id || !parseSeed(round)) return null
+    if (raw.v !== VERSION || !round || round.id !== id || !parseSeed(seedOf(round))) return null
     if (round.status !== 'draft' && round.status !== 'complete') return null
     const numbers = round.holes.map((h) => h.holeNumber)
     const ops = (Array.isArray(raw.ops) ? raw.ops : [])

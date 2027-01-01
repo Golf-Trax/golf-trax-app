@@ -18,8 +18,8 @@ interface ActiveRoundState {
   currentIndex: number
   /** Holes where phone and watch recorded different things. */
   conflicts: ScoreConflict[]
-  /** A write failed: what is on screen is NOT saved. */
-  saveFailed: boolean
+  /** Numbers of the holes whose last write failed: what they show is NOT saved. */
+  unsaved: number[]
 
   /** Load a round by id into the store (no-op if already loaded). */
   load: (id: string) => Promise<void>
@@ -59,12 +59,12 @@ export const useActiveRound = create<ActiveRoundState>((set, get) => {
     status: 'idle',
     currentIndex: 0,
     conflicts: [],
-    saveFailed: false,
+    unsaved: [],
 
     load: async (id) => {
       const current = get().round
       if (current?.id === id && get().status === 'ready') return refresh(id)
-      set({ status: 'loading', round: null, currentIndex: 0, conflicts: [], saveFailed: false })
+      set({ status: 'loading', round: null, currentIndex: 0, conflicts: [], unsaved: [] })
       const [round, ops] = await Promise.all([getRound(id), opsOf(id)])
       if (!round) {
         set({ status: 'not-found', round: null })
@@ -99,13 +99,14 @@ export const useActiveRound = create<ActiveRoundState>((set, get) => {
       set({
         round: { ...round, holes, totalScore: totals.totalScore, totalPar: totals.totalPar },
       })
+      const others = () => get().unsaved.filter((n) => n !== hole.holeNumber)
       pending += 1
       enterHoleScore(round.id, hole.holeNumber, entryFromPatch(patch))
         .then(
-          () => set({ saveFailed: false }),
+          () => get().round?.id === round.id && set({ unsaved: others() }),
           (err) => {
             console.error('Failed to save score', err)
-            set({ saveFailed: true })
+            if (get().round?.id === round.id) set({ unsaved: [...others(), hole.holeNumber] })
           },
         )
         .finally(() => {
@@ -115,6 +116,6 @@ export const useActiveRound = create<ActiveRoundState>((set, get) => {
     },
 
     clear: () =>
-      set({ round: null, status: 'idle', currentIndex: 0, conflicts: [], saveFailed: false }),
+      set({ round: null, status: 'idle', currentIndex: 0, conflicts: [], unsaved: [] }),
   }
 })

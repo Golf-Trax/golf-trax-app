@@ -158,6 +158,17 @@ describe('putting rounds back', () => {
     expect(await opsOf('r1')).toEqual(ops)
   })
 
+  it('restores a round whose course data lacks a stroke index or a length', async () => {
+    const round = fresh()
+    round.holes = round.holes.map((h, i) =>
+      i === 0 ? ({ holeNumber: h.holeNumber, par: h.par } as typeof h) : h,
+    )
+    await playThenDie(round)
+    await wipe()
+    await launch(vault)
+    expect((await getRound('r1'))?.holes[0].score).toBe(5)
+  })
+
   it('merges only the scores IndexedDB lost, keeping newer ones', async () => {
     await playThenDie()
     const late = (await opsOf('r1')).filter((o) => o.hole === 2)

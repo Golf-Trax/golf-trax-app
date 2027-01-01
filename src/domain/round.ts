@@ -45,19 +45,25 @@ export function availableRoundLengths(numberOfHoles: number): RoundLength[] {
 }
 
 /**
+ * Course data can lack a stroke index or a length. The watch, the backup and the
+ * server all need numbers, so fill in the same stand-ins a manual course gets.
+ */
+export function holeFacts(h: { par: number; handicap?: number | null; yardage?: number | null }, index: number) {
+  return {
+    par: h.par,
+    handicap: Number.isFinite(h.handicap) ? (h.handicap as number) : index + 1,
+    yardage: Number.isFinite(h.yardage) ? (h.yardage as number) : 0,
+  }
+}
+
+/**
  * Snapshot the holes for a new round from the selected tee box. `holeNumber` is
  * the absolute number on the course (back-9 rounds are holes 10-18).
  */
 export function buildHoles(tee: ApiTeeBox, roundLength: RoundLength): HoleEntry[] {
   const indices = holeIndicesFor(roundLength, tee.holes?.length ?? 0)
   return indices.map((i) => {
-    const h = tee.holes[i]
-    return {
-      holeNumber: i + 1,
-      par: h.par,
-      handicap: h.handicap,
-      yardage: h.yardage,
-    }
+    return { holeNumber: i + 1, ...holeFacts(tee.holes[i], i) }
   })
 }
 

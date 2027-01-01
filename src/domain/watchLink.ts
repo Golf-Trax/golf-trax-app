@@ -4,7 +4,7 @@
  * each is enough and every earlier one may be lost.
  */
 import type { Gender, Round, RoundLength } from '@/db/types'
-import { computeTotals } from './round'
+import { computeTotals, holeFacts } from './round'
 import { parseOp, type ScoreOp } from './scoreOps'
 
 export const LINK_VERSION = 1
@@ -59,12 +59,8 @@ export function seedOf(r: Round): RoundSeed {
     teeName: r.teeName,
     roundLength: r.roundLength,
     date: r.date,
-    holes: r.holes.map(({ holeNumber, par, handicap, yardage }) => ({
-      holeNumber,
-      par,
-      handicap,
-      yardage,
-    })),
+    // Rounds started before stand-ins were filled in may still lack some.
+    holes: r.holes.map((h) => ({ holeNumber: h.holeNumber, ...holeFacts(h, h.holeNumber - 1) })),
   }
 }
 
