@@ -139,7 +139,12 @@ jobs:
           "$tools/sdkmanager" --list > packages.txt
           wear=$(grep -oE 'system-images;android-[0-9]+(\.[0-9]+)?;android-wear(-signed)?;x86_64' packages.txt | sort -uV | tail -1)
           echo "Watch image: $wear"
-          yes | "$tools/sdkmanager" --install emulator platform-tools "$PHONE_IMAGE" "$wear" > install.txt || { tail -50 install.txt; exit 1; }
+          # `yes` fails once the installer stops reading, which pipefail would report.
+          { yes 2>/dev/null || true; } | "$tools/sdkmanager" --install emulator platform-tools "$PHONE_IMAGE" "$wear" > install.txt || { tail -50 install.txt; exit 1; }
+          # avdmanager and the emulator can otherwise disagree on where devices live.
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
           echo no | "$tools/avdmanager" create avd --force -n phone -k "$PHONE_IMAGE" -d pixel_6
           echo no | "$tools/avdmanager" create avd --force -n watch -k "$wear" -d wearos_large_round
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
