@@ -8,6 +8,7 @@ $('key').innerHTML = BINS.map(b => `<span><i style="background:${b[1]}"></i>${b[
 
 /* Compact files: see pipeline/preview/compact.py. Rings are zigzag base-32 deltas in decimetres. */
 const A64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_', V64 = Object.fromEntries([...A64].map((c, i) => [c, i]))
+const T27 = "!#$%&'()*+,./:;<=>?@[]^`{|}"
 function unline(s) {
   const o = []; let v = 0, sh = 0, x = 0, y = 0, k = 0
   for (const c of s) { const n = V64[c]; v |= (n & 31) << sh; if (n & 32) { sh += 5; continue } const d = v & 1 ? -(v + 1) / 2 : v / 2; v = sh = 0; if (k++ & 1) { y += d; o.push(x, y) } else x += d }
@@ -16,13 +17,14 @@ function unline(s) {
 /* Heights in cm near the green: each cell is west + north - northwest plus a small step. */
 function heights(g) {
   if (g.H) return g.H
-  const Z = new Float32Array(g.w * g.h).fill(NaN), S = []; let q = 0, held = null
+  const Z = new Float32Array(g.w * g.h).fill(NaN), S = []; let q = 0, held = []
   let add = 0
   for (const c of g.r) if (c == '-') add += 62; else { S.push(add + V64[c]); add = 0 }
   const next = () => {
-    if (held !== null) { const v = held; held = null; return v }
+    if (held.length) return held.pop()
     const c = g.e[q++]; if (c == '~') { const v = V64[g.e[q]] * 64 + V64[g.e[q + 1]] - 2048; q += 2; return v }
-    const v = V64[c]; held = (v & 7) - 4; return (v >> 3) - 4
+    const t = T27.indexOf(c); if (t >= 0) { held = [t % 3 - 1, (t / 3 | 0) % 3 - 1]; return (t / 9 | 0) - 1 }
+    const v = V64[c]; held = [(v & 7) - 4]; return (v >> 3) - 4
   }
   for (let r = 0; r < g.h; r++) for (let c = S[2 * r], n = c + S[2 * r + 1]; c < n; c++) {
     const k = r * g.w + c, w = c ? Z[k - 1] : NaN, u = r ? Z[k - g.w] : NaN, d = r && c ? Z[k - g.w - 1] : NaN
@@ -149,7 +151,7 @@ function words() {
 const draw = () => { if (C) { drawCourse(); drawGreen(); words() } }
 function pick(i) {
   sel = i; putt = []
-  const t = hole(i)?.t?.[0]; onTee = !!t; if (t) me = [t.x / 10, t.y / 10]
+  const t = hole(i)?.t?.[0]; if (onTee && !t) me = null; onTee = !!t; if (t) me = [t.x / 10, t.y / 10]
   draw()
 }
 const step = d => pick(order[(order.indexOf(sel) + d + order.length) % order.length])
@@ -160,7 +162,7 @@ async function open(id) {
   me = null; onTee = false
   const rank = i => { const q = hole(i); return q?.n ? [q.loop || '', q.n] : ['~', C.greens[i].practice ? 1e3 + i : i] }
   order = C.greens.map((_, i) => i).sort((a, b) => { const x = rank(a), y = rank(b); return x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : x[1] - y[1] })
-  $('sub').textContent = `${C.state}. ${C.greens.length} greens measured from a ${C.laser[1]} laser survey${C.held ? '. Held back: ' + C.held : ''}${(C.holes || []).some(q => q.n) ? '' : '. Hole numbers not known yet'}`
+  $('sub').textContent = `${C.state}. ${C.greens.length} greens measured from a ${C.laser[1]} laser survey${C.held ? '. Held back: ' + C.held : ''}${(C.holes || []).some(q => q.n) ? '' : '. Hole numbers not known yet'}${C.photo ? `. We outlined ${C.photo == C.greens.length ? 'these' : C.photo + ' of them'} from aerial photos, so a green may be missing or wrong` : ''}`
   pick(order[0])
 }
 $('course').addEventListener('click', e => { if (!C) return; const [x, y] = view.I(e.offsetX, e.offsetY); let b = -1, d = 14 / view.s; C.greens.forEach((g, i) => { const k = inside(pts(g.p), x, y) ? 0 : Math.hypot(g.c[0] / 10 - x, g.c[1] / 10 - y) - 8; if (k < d) { d = k; b = i } }); if (b >= 0) pick(b); else { me = [x, y]; onTee = false; draw() } })

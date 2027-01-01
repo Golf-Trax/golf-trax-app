@@ -1,11 +1,14 @@
 """Lossless compact form of a course file for the try-it page (the page's share of files is capped).
-Rings become polyline strings (zigzag base-32 deltas). Heights keep every centimetre: only cells within 4 m of
-the green, predicted from west + north - northwest, two small residuals to a character."""
+Rings become polyline strings (zigzag base-32 deltas). Heights keep every centimetre: only cells within MARGIN of
+the green, predicted from west + north - northwest, two or three small residuals to a character."""
 import base64
 import numpy as np, shapely
 from rasterio.features import rasterize
 from rasterio.transform import from_origin
 A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+T = "!#$%&'()*+,./:;<=>?@[]^`{|}"                     # three steps of -1, 0 or 1 in one character
+
+MARGIN = 3.5          # metres of ground kept around a green: slope reaches 2 m, drawing between cells 1 m more
 
 
 def line(p):
@@ -20,7 +23,7 @@ def line(p):
     return ''.join(o)
 
 
-def coarse(p, tol=10):
+def coarse(p, tol=15):
     if len(p) < 8:
         return p
     q = shapely.Polygon(np.array(p).reshape(-1, 2)).simplify(tol)
@@ -46,7 +49,7 @@ def residuals(Z, M):
 
 def heights(g, ring):
     Z = decode(g)
-    poly = shapely.Polygon(np.array(ring).reshape(-1, 2) / 10).buffer(0).buffer(4)
+    poly = shapely.Polygon(np.array(ring).reshape(-1, 2) / 10).buffer(0).buffer(MARGIN)
     M = rasterize([poly], Z.shape, transform=from_origin(g['x'] / 10, g['y'] / 10, 1, 1), all_touched=True).astype(bool)
     rows = []
     for r in range(Z.shape[0]):                     # one run of cells per row
@@ -59,7 +62,9 @@ def heights(g, ring):
     residuals.base = g['b']
     v, o, i = residuals(Z, M), [], 0
     while i < len(v):
-        if i + 1 < len(v) and -4 <= v[i] <= 3 and -4 <= v[i + 1] <= 3:
+        if i + 2 < len(v) and max(map(abs, v[i:i + 3])) <= 1:
+            o.append(T[v[i] * 9 + v[i + 1] * 3 + v[i + 2] + 13]); i += 3
+        elif i + 1 < len(v) and -4 <= v[i] <= 3 and -4 <= v[i + 1] <= 3:
             o.append(A[(v[i] + 4) * 8 + v[i + 1] + 4]); i += 2
         else:
             k = max(0, min(4095, v[i] + 2048))      # never clips: steps in the source are at most 127
