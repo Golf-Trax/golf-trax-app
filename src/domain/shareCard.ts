@@ -54,6 +54,28 @@ export function isShareable(round: Round): boolean {
 }
 
 /**
+ * The other rounds the golfer has played. A restore or a sync conflict can leave
+ * a copy of one round under the id `{id}~N`: it is still one round. Copies of
+ * `round` itself are left out, and of several copies of another the lowest score
+ * counts, which makes the smaller claim.
+ */
+function otherRounds(round: Round, history: Round[]): Round[] {
+  const original = (id: string) => id.replace(/~\d+$/, '')
+  const rank = (r: Round) => {
+    const totals = computeTotals(r.holes)
+    return totals.isComplete ? totals.vsPar : Infinity
+  }
+  const others = new Map<string, Round>()
+  for (const r of history) {
+    const key = original(r.id)
+    if (key === original(round.id) || r.status !== 'complete' || r.deletedAt) continue
+    const seen = others.get(key)
+    if (!seen || rank(r) < rank(seen)) others.set(key, r)
+  }
+  return [...others.values()]
+}
+
+/**
  * Why this round is worth posting, or null if it isn't especially.
  *
  * `history` is every completed round on the device, in any order, and may
@@ -74,9 +96,7 @@ export function isShareable(round: Round): boolean {
 export function shareHighlight(round: Round, history: Round[]): Highlight | null {
   if (!isShareable(round)) return null
 
-  const others = history.filter(
-    (r) => r.id !== round.id && r.status === 'complete' && !r.deletedAt,
-  )
+  const others = otherRounds(round, history)
   // A tie on the timestamp counts as earlier: claim less when unsure.
   const playedBefore = (r: Round) => r.date <= round.date
 
@@ -111,6 +131,12 @@ export function shareHighlight(round: Round, history: Round[]): Highlight | null
         text: `${strokes} better than your ${previous}${sample.length}-round ${length}average`,
       }
     }
+  }
+
+  // Three under or better is not an "eagle" to anyone reading the card.
+  const rare = round.holes.find((h) => h.score !== undefined && h.score - h.par <= -3)
+  if (rare) {
+    return { kind: 'milestone', text: rare.score === 1 ? 'Made a hole-in-one' : 'Made an albatross' }
   }
 
   let birdieOrBetter = 0

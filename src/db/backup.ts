@@ -12,7 +12,7 @@ import {
   type BackupData,
   buildBackup,
 } from '@/domain/backup'
-import { mergeCourse, mergeProfile, mergeRound } from '@/domain/restore'
+import { mergeCourse, mergeProfile, mergeRound, rehomeManualCourses } from '@/domain/restore'
 
 /** Read all tables and wrap them in a versioned, downloadable backup envelope. */
 export async function exportBackup(): Promise<Backup> {
@@ -53,7 +53,9 @@ export async function importBackup(data: BackupData): Promise<ImportResult> {
       profile: false,
     }
 
-    for (const incoming of data.courses) {
+    const { courses, moved } = rehomeManualCourses(await db.courses.toArray(), data.courses)
+
+    for (const incoming of courses) {
       const write = mergeCourse(await db.courses.get(incoming.id), incoming)
       if (!write) continue
       await db.courses.put(write)
@@ -62,7 +64,9 @@ export async function importBackup(data: BackupData): Promise<ImportResult> {
 
     const rows = new Map((await db.rounds.toArray()).map((r) => [r.id, r]))
     const now = new Date().toISOString()
-    for (const incoming of data.rounds) {
+    for (const round of data.rounds) {
+      const courseId = moved.get(round.courseId)
+      const incoming = courseId ? { ...round, courseId } : round
       const merge = mergeRound(incoming, (id) => rows.get(id), now)
       if (!merge) continue
       if (merge.write) {
@@ -86,7 +90,14 @@ export async function importBackup(data: BackupData): Promise<ImportResult> {
 
     // Restored rounds may be behind what the server holds, and the pull cursor
     // may already be past it. Rewind so the next sync re-reads everything.
-    if (result.rounds) await db.syncState.toCollection().modify({ lastPulledTs: 0 })
+    // `syncedAt` says how stale the device is and must survive the rewind; state
+    // saved without it only has the cursor to go by.
+    if (result.rounds) {
+      await db.syncState.toCollection().modify((s) => {
+        s.syncedAt ??= s.lastPulledTs
+        s.lastPulledTs = 0
+      })
+    }
 
     return result
   })

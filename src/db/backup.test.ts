@@ -117,3 +117,95 @@ describe('importBackup never replaces newer data', () => {
     expect((await db.profile.get('profile'))?.name).toBe('new')
   })
 })
+
+describe('restore order and follow-up edits', () => {
+  const live = async () => (await db.rounds.toArray()).filter((r) => !r.deletedAt)
+
+  it('still applies a newer backup after an older one has brought back a note', async () => {
+    await db.rounds.add(round({ updatedAt: '2026-07-03T00:00:00.000Z' }))
+    await importBackup(data({ rounds: [round({ updatedAt: OLD, notes: 'windy' })] }))
+    const later = round({ updatedAt: NEW, notes: 'windy', teeName: 'White' })
+    await importBackup(data({ rounds: [later] }))
+    expect(await getRound('r1')).toMatchObject({ teeName: 'White', updatedAt: NEW })
+  })
+
+  it('does not mark a round with unpushed edits as restored for a note alone', async () => {
+    await db.rounds.add(round({ updatedAt: NEW, dirty: 1, version: 1, owner: 'auth0|a' }))
+    await importBackup(data({ rounds: [round({ notes: 'windy' })] }))
+    expect((await getRound('r1'))?.restored).toBeUndefined()
+  })
+
+  it('keeps a delete made straight after a restore as a delete to sync', async () => {
+    // The backup may predate the first sync, so the server can already hold this.
+    await importBackup(data({ rounds: [round()] }))
+    await deleteRound('r1')
+    expect((await db.rounds.get('r1'))?.deletedAt).toBeDefined()
+  })
+
+  it('remembers what was pushed when a newer backup replaces a round', async () => {
+    await db.rounds.add(round({ dirty: 1, sent: [OLD] }))
+    await importBackup(data({ rounds: [round({ updatedAt: NEW })] }))
+    expect((await getRound('r1'))?.sent).toEqual([OLD])
+  })
+
+  it('does not bring back an original whose identical restored copy is here', async () => {
+    await db.rounds.add(round({ id: 'r1~1' }))
+    await importBackup(data({ rounds: [round()] }))
+    expect((await live()).map((r) => r.id)).toEqual(['r1~1'])
+  })
+
+  it('still brings back an original that differs from its copy', async () => {
+    await db.rounds.add(round({ id: 'r1~1', notes: 'changed' }))
+    await importBackup(data({ rounds: [round()] }))
+    expect(await live()).toHaveLength(2)
+  })
+
+  it('keeps the freshness of a sync state saved without syncedAt', async () => {
+    await db.syncState.put({ id: 'sync', userId: 'auth0|a', lastPulledTs: 123 })
+    await importBackup(data({ rounds: [round()] }))
+    expect(await db.syncState.get('sync')).toMatchObject({ lastPulledTs: 0, syncedAt: 123 })
+  })
+})
+
+describe('restoring hand-entered courses', () => {
+  const manual = (club_name: string, id = 'manual-1') =>
+    ({ id, club_name, course_name: '', cachedAt: OLD, isManual: true }) as CachedCourse
+
+  it('brings back a course whose id another course has since taken', async () => {
+    await db.courses.put(manual('New Place'))
+    const backup = data({ courses: [manual('Old Place')], rounds: [round({ courseId: 'manual-1' })] })
+    await importBackup(backup)
+    await importBackup(backup)
+    const courses = await db.courses.toArray()
+    expect(courses.map((c) => [c.id, c.club_name])).toEqual([
+      ['manual-1', 'New Place'],
+      ['manual-2', 'Old Place'],
+    ])
+    expect((await getRound('r1'))?.courseId).toBe('manual-2')
+  })
+})
+
+describe('backups from the old app', () => {
+  it('keeps a round whose course listed no handicap or yardage', () => {
+    const r = { ...round(), holes: [{ holeNumber: 1, par: 4, score: 5 }] }
+    const { backup, skipped } = parseBackup(
+      JSON.stringify({ app: 'golftrax', schemaVersion: 1, data: { rounds: [r] } }),
+    )
+    expect(skipped.rounds).toBe(0)
+    expect(backup.data.rounds[0].holes[0]).toEqual({
+      holeNumber: 1,
+      par: 4,
+      handicap: 0,
+      yardage: 0,
+      score: 5,
+    })
+  })
+})
+
+describe('deleting a round the server may already hold', () => {
+  it('leaves a tombstone when a push went unanswered', async () => {
+    await db.rounds.add(round({ sent: [OLD], dirty: 1 }))
+    await deleteRound('r1')
+    expect((await db.rounds.get('r1'))?.deletedAt).toBeDefined()
+  })
+})

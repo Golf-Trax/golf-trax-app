@@ -293,3 +293,33 @@ describe('truthful history', () => {
     expect(buildShareCard(r, [r]).putts).toBeUndefined()
   })
 })
+
+describe('shareHighlight with copies and rare holes', () => {
+  const day = (d: string) => `2026-${d}T12:00:00.000Z`
+
+  it('does not average a round against copies of itself or count a round twice', () => {
+    const earlier = round({ id: 'a', date: day('07-01'), holes: holes(PAR72, SCORES_90) })
+    const current = round({ id: 'b~1', holes: holes(PAR72, SCORES_82) })
+    const history = [earlier, { ...earlier, id: 'a~1' }, { ...current, id: 'b' }, current]
+    // One earlier round: a best, but no average to speak of.
+    expect(shareHighlight(current, history)?.kind).toBe('personal-best')
+    const worse = round({ id: 'c', date: day('06-01'), holes: holes(PAR72, PAR72) })
+    expect(shareHighlight(current, [...history, worse])?.text).not.toMatch(/3-round|4-round/)
+  })
+
+  it('still calls a first round first when a copy of it exists', () => {
+    const current = round({ id: 'a', holes: holes(PAR72, SCORES_90) })
+    expect(shareHighlight(current, [{ ...current, id: 'a~1' }])?.text).toBe('First round tracked')
+  })
+
+  it.each([
+    [1, 2, 'Made an albatross'],
+    [0, 1, 'Made a hole-in-one'],
+  ])('does not call three under an eagle (hole %i, score %i)', (hole, score, text) => {
+    const scores = [...SCORES_90]
+    scores[hole] = score
+    const current = round({ id: 'cur', holes: holes(PAR72, scores) })
+    const best = round({ id: 'old', date: day('01-01'), holes: holes(PAR72, PAR72) })
+    expect(shareHighlight(current, [best])?.text).toBe(text)
+  })
+})
