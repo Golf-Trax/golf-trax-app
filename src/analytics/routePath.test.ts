@@ -25,6 +25,11 @@ describe('toRoutePattern', () => {
     expect(toRoutePattern('/new/manual')).toBe('/new/manual')
   })
 
+  it('collapses the course id on the map route, alphabetic ids included', () => {
+    expect(toRoutePattern('/course/yascocpx/map')).toBe('/course/:courseId/map')
+    expect(toRouteTitle('/course/yascocpx/map')).toBe('Course map')
+  })
+
   it('normalizes trailing slashes without collapsing the root', () => {
     expect(toRoutePattern('/rounds/')).toBe('/rounds')
     expect(toRoutePattern('/')).toBe('/')

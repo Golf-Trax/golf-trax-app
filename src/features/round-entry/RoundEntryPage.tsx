@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { useActiveRound } from '@/store/activeRound'
 import { Numpad } from './Numpad'
 import { HoleExtras } from './HoleExtras'
+import { HoleMapPanel } from './HoleMapPanel'
 import { ChevronLeftIcon, ChevronRightIcon, SpinnerIcon } from '@/components/icons'
 import { ROUND_LENGTH_LABEL, computeTotals } from '@/domain/round'
 
@@ -98,6 +99,8 @@ export function RoundEntryPage() {
         <Stat label="Yards" value={hole.yardage.toLocaleString()} />
         <Stat label="S.I." value={hole.handicap} />
       </div>
+
+      <HoleMapPanel courseId={round.courseId} hole={hole} />
 
       {/* Score entry */}
       <div className="mt-4">

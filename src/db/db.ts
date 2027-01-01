@@ -5,9 +5,10 @@
  *  - courses: cached GolfCourseAPI course objects, keyed by API id.
  *  - rounds:  all rounds including in-progress drafts, keyed by uuid.
  *  - profile: single local profile row.
+ *  - courseMaps: downloaded course and green maps, keyed by course id.
  */
 import Dexie, { type EntityTable } from 'dexie'
-import type { CachedCourse, Round, Profile, SyncState, ShareRecord } from './types'
+import type { CachedCourse, Round, Profile, SyncState, ShareRecord, CourseMapRecord } from './types'
 
 export class GolfTraxDB extends Dexie {
   courses!: EntityTable<CachedCourse, 'id'>
@@ -15,6 +16,7 @@ export class GolfTraxDB extends Dexie {
   profile!: EntityTable<Profile, 'id'>
   syncState!: EntityTable<SyncState, 'id'>
   shares!: EntityTable<ShareRecord, 'id'>
+  courseMaps!: EntityTable<CourseMapRecord, 'id'>
 
   constructor() {
     super('golftrax')
@@ -84,6 +86,17 @@ export class GolfTraxDB extends Dexie {
       profile: 'id',
       syncState: 'id',
       shares: 'id, createdAt',
+    })
+    // v5: `courseMaps` — maps downloaded for offline use. A new empty store, so no
+    // backfill. They are public data that can be fetched again, so they never sync
+    // and stay out of backups.
+    this.version(5).stores({
+      courses: 'id, lastPlayedDate',
+      rounds: 'id, status, date, courseId, dirty, deletedAt',
+      profile: 'id',
+      syncState: 'id',
+      shares: 'id, createdAt',
+      courseMaps: 'id',
     })
   }
 }

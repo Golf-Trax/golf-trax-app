@@ -60,6 +60,10 @@ const StatsPage = lazy(() =>
 const SharedRoundPage = lazy(() =>
   import('@/features/share/SharedRoundPage').then((m) => ({ default: m.SharedRoundPage })),
 )
+// Planning screen only. The in-round map panel is part of RoundEntryPage and eager.
+const CourseMapPage = lazy(() =>
+  import('@/features/course-map/CourseMapPage').then((m) => ({ default: m.CourseMapPage })),
+)
 
 /**
  * Wrap a lazily-loaded route element in a per-route-keyed error boundary +
@@ -107,6 +111,7 @@ export const router = createBrowserRouter([
       { path: 'new', element: lazyRoute('new', <CourseSearchPage />) },
       { path: 'new/manual', element: lazyRoute('new-manual', <ManualCourseForm />) },
       { path: 'new/:courseId', element: lazyRoute('new-course', <CourseSetupPage />) },
+      { path: 'course/:courseId/map', element: lazyRoute('course-map', <CourseMapPage />) },
       {
         path: 'rounds',
         element: lazyRoute('rounds', <RoundsPage />),

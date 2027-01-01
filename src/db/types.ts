@@ -6,6 +6,7 @@
  * finalize time so a round remains intact even if the cached course changes.
  */
 import type { ApiCourse } from '@/api/types'
+import type { GreenPicks, RawCourseMap } from '@/domain/courseMap'
 
 export type Gender = 'male' | 'female'
 export type RoundLength = 'front9' | 'back9' | '18'
@@ -157,4 +158,18 @@ export interface ShareRecord {
    */
   revokeToken: string
   createdAt: string
+}
+
+/**
+ * What we know about a course's map, keyed by the GolfCourseAPI course id.
+ * `file` is absent when no map matched, which is remembered so we don't ask the
+ * index again on every visit.
+ */
+export interface CourseMapRecord {
+  id: string
+  file?: RawCourseMap
+  /** Greens the player has pointed out for holes the map could not place. */
+  picks?: GreenPicks
+  /** ISO timestamp of the last successful look-up. */
+  checkedAt: string
 }

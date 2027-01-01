@@ -44,6 +44,9 @@ export function toRoutePattern(pathname: string): string {
     if (segments[1] && segments[1] !== 'manual') return '/new/:courseId'
   }
 
+  // /course/:courseId/map — ids can be purely alphabetic, which isIdLike misses.
+  if (segments[0] === 'course' && segments[2] === 'map') return '/course/:courseId/map'
+
   // Defensive fallback for any path not matched above: collapse each segment
   // that looks like an opaque id to `:id`, so adding e.g. `/course/:courseId`
   // to the router can't ship real ids to GA before a named rule exists here.
@@ -90,6 +93,7 @@ const ROUTE_TITLES: Record<string, string> = {
   '/round/:roundId': 'Round entry',
   '/round/:roundId/summary': 'Round summary',
   '/r/:shareId': 'Shared round',
+  '/course/:courseId/map': 'Course map',
 }
 
 // React Router matches paths case-insensitively (AppLayout.tsx notes this), so
