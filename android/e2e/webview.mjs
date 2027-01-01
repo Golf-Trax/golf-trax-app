@@ -7,7 +7,7 @@ const NO_ANSWER_MS = 10_000
 const STUCK_MS = 5_000
 
 class NoAnswer extends Error {}
-class PageStuck extends Error {}
+export class PageStuck extends Error {}
 
 export async function until(what, check, timeoutMs = 30_000) {
   const end = Date.now() + timeoutMs
@@ -73,6 +73,7 @@ export class Page {
     this.#socket.onclose = null
     this.#socket.close()
     await this.#connect()
+    const open = await this.#evaluate(() => Math.round(performance.now() / 1000))
     const longest = await this.#evaluate(
       () =>
         new Promise((done) => {
@@ -83,7 +84,7 @@ export class Page {
           setTimeout(() => done(Math.round(most)), 500)
         }),
     )
-    console.log(`The DevTools connection had died. On a new one the page answers; its longest task took ${longest} ms`)
+    console.log(`The DevTools connection had died. On a new one the page answers; it has been open for ${open} s and its longest task took ${longest} ms`)
     if (longest >= STUCK_MS) throw new PageStuck(`The page was stuck for ${longest} ms`)
   }
 

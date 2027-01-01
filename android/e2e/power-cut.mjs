@@ -8,7 +8,7 @@ import { execFileSync, spawn } from 'node:child_process'
 import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
-import { entryFor, Page, sleep, startRound, until } from './webview.mjs'
+import { entryFor, Page, PageStuck, sleep, startRound, until } from './webview.mjs'
 
 const [avd, apk, shots] = process.argv.slice(2)
 const APP = 'app.golftrax'
@@ -23,7 +23,6 @@ const screenshot = (name) =>
   writeFileSync(path.join(shots, `${name}.png`), adbRaw('exec-out', 'screencap', '-p'))
 
 let emulator = null
-let unresponsive = false
 
 async function powerOn() {
   // Locks left by the last SIGKILL.
@@ -51,6 +50,46 @@ async function powerOn() {
     adb('shell', 'wm', 'dismiss-keyguard')
     return adb('shell', 'dumpsys', 'power').includes('mWakefulness=Awake')
   })
+  await settle()
+}
+
+/**
+ * On a slow machine Android's own apps can stop responding after a cold boot, and the box
+ * that says so takes the Back press. Answer "Wait" for theirs; one about ours is a failure.
+ */
+function noBoxInTheWay() {
+  const stuck = /mCurrentFocus=.*Application Not Responding: ([\w.]+)/.exec(adb('shell', 'dumpsys', 'window'))?.[1]
+  if (!stuck) return true
+  if (stuck === APP) throw new PageStuck('GolfTrax stopped responding')
+  console.log(`${stuck} stopped responding; waiting for it`)
+  adb('shell', 'uiautomator', 'dump', '/sdcard/window.xml')
+  const wait = /resource-id="android:id\/aerr_wait"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(
+    adb('shell', 'cat', '/sdcard/window.xml'),
+  )
+  if (wait) {
+    const [left, top, right, bottom] = wait.slice(1).map(Number)
+    adb('shell', 'input', 'tap', String((left + right) >> 1), String((top + bottom) >> 1))
+  }
+  return false
+}
+
+/**
+ * Android works on for minutes after "boot completed", and can restart the screen of an app
+ * opened meanwhile. Nobody plays golf in those minutes, so wait until the processor is half idle.
+ */
+async function settle() {
+  const began = Date.now()
+  let last = 'not measured'
+  const times = () => adb('shell', 'head', '-1', '/proc/stat').split(/\s+/).slice(1).map(Number)
+  await until('the phone to settle', async () => {
+    const before = times()
+    await sleep(4000)
+    const spent = times().map((t, i) => t - before[i])
+    const idle = (spent[3] + spent[4]) / spent.slice(0, 8).reduce((a, b) => a + b, 0)
+    last = `${Math.round(idle * 100)}% idle`
+    return noBoxInTheWay() && idle >= 0.5
+  }, 180_000).catch((err) => console.log(`${err.message}; playing on regardless`))
+  console.log(`The phone is ${last} after ${Math.round((Date.now() - began) / 1000)} s`)
 }
 
 /** SIGKILL for the whole process group: the launcher and the machine it runs. */
@@ -94,28 +133,8 @@ async function enterHoles(page, from, to) {
   }
 }
 
-/**
- * On a slow machine Android's own apps can stop responding after a cold boot, and the box
- * that says so takes the Back press. Answer "Wait" for theirs; one about ours is a failure.
- */
 async function pressBack() {
-  await until('other apps to stop asking for attention', () => {
-    const stuck = /mCurrentFocus=.*Application Not Responding: ([\w.]+)/.exec(adb('shell', 'dumpsys', 'window'))?.[1]
-    if (!stuck) return true
-    if (stuck === APP) unresponsive = true
-    if (unresponsive) return true
-    console.log(`${stuck} stopped responding; waiting for it`)
-    adb('shell', 'uiautomator', 'dump', '/sdcard/window.xml')
-    const wait = /resource-id="android:id\/aerr_wait"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(
-      adb('shell', 'cat', '/sdcard/window.xml'),
-    )
-    if (wait) {
-      const [left, top, right, bottom] = wait.slice(1).map(Number)
-      adb('shell', 'input', 'tap', String((left + right) >> 1), String((top + bottom) >> 1))
-    }
-    return false
-  }, 90_000)
-  assert.ok(!unresponsive, 'GolfTrax stopped responding')
+  await until('other apps to stop asking for attention', noBoxInTheWay, 90_000)
   adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
 }
 
@@ -209,6 +228,9 @@ try {
     // Asleep, covered by another window, or frozen? The pictures can't be had from everywhere.
     console.log(/mWakefulness=\w+/.exec(adb('shell', 'dumpsys', 'power'))?.[0])
     console.log(/mCurrentFocus=.*/.exec(adb('shell', 'dumpsys', 'window'))?.[0])
+    // Why Android ended or restarted our screen, if it did.
+    const events = adbRaw('logcat', '-d', '-b', 'events').toString().split('\n')
+    console.log(events.filter((l) => /golftrax/.test(l) && /am_|wm_/.test(l)).slice(-60).join('\n'))
     const ours = log.split('\n').filter((l) => /golftrax|chromium|Capacitor|ANR|FATAL|AndroidRuntime/i.test(l))
     console.log(ours.slice(-80).join('\n'))
     const png = adbRaw('exec-out', 'screencap', '-p').toString('base64')
