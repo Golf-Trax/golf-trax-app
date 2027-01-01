@@ -63,3 +63,58 @@ describe('mergeCourse / mergeProfile', () => {
     expect(mergeProfile(local, { id: 'profile', name: 'b', updatedAt: OLD })?.name).toBe('b')
   })
 })
+
+describe('bringing a note back onto unpushed edits', () => {
+  it('does not mark them as a restored copy that may yield to the server', () => {
+    const write = merge(round({ notes: 'n' }), round({ updatedAt: NEW, dirty: 1 }))?.write
+    expect(write?.restored).toBeUndefined()
+  })
+})
+
+describe('a newer backup copy that never saw the server write the device holds', () => {
+  const mine = round({ version: 2, notes: 'synced from my phone' })
+  const theirs = round({ version: 1, notes: 'typed on the tablet', updatedAt: NEW })
+
+  it('is kept beside it rather than wiping its note', () => {
+    expect(merge(theirs, mine)?.write).toMatchObject({ id: 'r1~1', notes: 'typed on the tablet' })
+  })
+
+  it('does not add the copy twice', () => {
+    const copy = merge(theirs, mine)!.write!
+    expect(merge(theirs, mine, copy)?.write).toBeNull()
+  })
+
+  it('updates in place when the notes do not conflict', () => {
+    expect(merge({ ...theirs, notes: undefined }, mine)?.write).toMatchObject({
+      id: 'r1',
+      notes: 'synced from my phone',
+    })
+  })
+})
+
+describe('a newer backup copy on an older server version with different scores', () => {
+  const hole = (score?: number) => ({ holeNumber: 1, par: 4, handicap: 1, yardage: 400, score })
+
+  it('does not wipe the scores the device holds', () => {
+    const mine = round({ version: 3, holes: [hole(5)] })
+    const theirs = round({ version: 2, holes: [hole()], notes: 'n', updatedAt: NEW })
+    expect(merge(theirs, mine)?.write).toMatchObject({ id: 'r1~1' })
+  })
+})
+
+describe('restore meeting edits the server does not have', () => {
+  const hole = (score?: number) => ({ holeNumber: 1, par: 4, handicap: 1, yardage: 400, score })
+
+  it('does not overwrite an unpushed edit to a synced round', () => {
+    const mine = round({ version: 1, dirty: 1, holes: [hole(5)] })
+    const theirs = round({ version: 2, holes: [hole(6)], updatedAt: NEW })
+    expect(merge(theirs, mine)?.write).toMatchObject({ id: 'r1~1' })
+  })
+
+  it('does not overwrite a kept copy when bringing back the deleted round', () => {
+    const gone = round({ deletedAt: OLD })
+    const kept = round({ id: 'r1~1', holes: [hole(5)] })
+    const backup = round({ holes: [hole(6)], updatedAt: NEW })
+    expect(merge(backup, gone, kept)?.write).toMatchObject({ id: 'r1~2' })
+  })
+})

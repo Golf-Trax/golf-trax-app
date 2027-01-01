@@ -10,6 +10,7 @@ import { clearForSignOut, clearSyncContext } from './controller'
 import { useSyncStore } from './syncStore'
 import { importBackup } from '@/db/backup'
 import { useActiveRound } from '@/store/activeRound'
+import { deleteRound, finalizeRound, updateRoundNotes } from '@/db/roundsRepo'
 
 /**
  * Integration tests for the sync engine glue (Dexie + fetch), which the pure
@@ -860,5 +861,63 @@ describe('clearing for sign-out', () => {
     expect(await clearForSignOut(getToken, USER)).toBe(1)
     expect((await db.rounds.get('r1'))?.notes).toBe('n')
     clearSyncContext() // cancel the resumed background sync
+  })
+})
+
+describe('faults found by multi-device simulation', () => {
+  const seedAt = (doc: Partial<Round>) => {
+    server.seed({ ...round(doc), id: doc.id ?? 'r1' })
+    const stored = server.docs.get(doc.id ?? 'r1')!
+    stored.serverUpdatedAt = new Date(stored.serverTs).toISOString()
+  }
+  const notes = async () =>
+    (await db.rounds.toArray()).filter((r) => !r.deletedAt).map((r) => r.notes).sort()
+
+  it('keeps a note typed after a restore when the server copy is newer still', async () => {
+    seedAt({ version: 2, notes: 'theirs', updatedAt: '2026-07-20T00:00:00.000Z' })
+    await importBackup({ courses: [], profile: null, rounds: [round()] })
+    await updateRoundNotes('r1', 'typed after restore')
+    server.docs.get('r1')!.updatedAt = '2026-07-29T00:00:00.000Z'
+    await sync(getToken, USER)
+    await sync(getToken, USER)
+    expect(await notes()).toEqual(['theirs', 'typed after restore'])
+  })
+
+  it('never hands a round already offered to one account to the next', async () => {
+    await db.rounds.add(round())
+    global.fetch = vi.fn(async () => {
+      throw new Error('reply lost')
+    }) as unknown as typeof fetch
+    await sync(getToken, USER)
+    // Sign-out must now treat it as this account's unsynced round.
+    expect(await clearAccountRounds()).toBe(1)
+    installFetch(server)
+    await sync(getToken, 'auth0|someone-else')
+    expect(server.docs.has('r1')).toBe(false)
+  })
+
+  it('gives a round saved while signed in to that account, even offline', async () => {
+    await setSyncUser(USER)
+    await db.rounds.add(round({ status: 'draft' }))
+    await finalizeRound('r1')
+    expect(await clearAccountRounds()).toBe(1)
+    await sync(getToken, 'auth0|someone-else')
+    expect(server.docs.has('r1')).toBe(false)
+  })
+
+  it('does not bring a deleted round back when its first push reply was lost', async () => {
+    await db.rounds.add(round())
+    const real = global.fetch
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      await real(input, init)
+      throw new Error('reply lost')
+    }) as unknown as typeof fetch
+    await sync(getToken, USER)
+    await deleteRound('r1')
+    global.fetch = real
+    await sync(getToken, USER)
+    await sync(getToken, USER)
+    expect(await notes()).toEqual([])
+    expect(server.docs.get('r1')?.deletedAt).toBeDefined()
   })
 })

@@ -66,6 +66,8 @@ export async function saveRound(round: Round): Promise<void> {
     totalPar: totals.totalPar,
     updatedAt: new Date().toISOString(),
     dirty: 1,
+    // Edited by the golfer, so no longer just what a backup held.
+    restored: undefined,
   })
 }
 
@@ -87,13 +89,19 @@ export async function updateHolesInRound(id: string, patches: HolePatch[]): Prom
       totalPar: totals.totalPar,
       updatedAt: new Date().toISOString(),
       dirty: 1,
+      restored: undefined,
     })
   })
 }
 
 /** Update a round's free-text notes. */
 export async function updateRoundNotes(id: string, notes: string): Promise<void> {
-  await db.rounds.update(id, { notes, updatedAt: new Date().toISOString(), dirty: 1 })
+  await db.rounds.update(id, {
+    notes,
+    updatedAt: new Date().toISOString(),
+    dirty: 1,
+    restored: undefined,
+  })
 }
 
 /** All draft rounds, most-recently-updated first. Excludes tombstones. */
@@ -128,16 +136,21 @@ export async function hasAnyRound(): Promise<boolean> {
 
 /** Finalize a draft: mark complete, refresh totals, stamp the course as played. */
 export async function finalizeRound(id: string): Promise<void> {
-  const round = await db.transaction('rw', db.rounds, async () => {
+  const round = await db.transaction('rw', db.rounds, db.syncState, async () => {
     const current = await db.rounds.get(id)
     if (!current) throw new Error('Round not found')
     const totals = computeTotals(current.holes)
+    // Saved while signed in: it is that account's, even if it can't be pushed
+    // yet, so sign-out warns about it and the next account never receives it.
+    const userId = (await db.syncState.get('sync'))?.userId
     await db.rounds.update(id, {
       status: 'complete',
       totalScore: totals.totalScore,
       totalPar: totals.totalPar,
       updatedAt: new Date().toISOString(),
       dirty: 1,
+      restored: undefined,
+      ...(userId && (current.owner ?? 'local') === 'local' ? { owner: userId } : {}),
     })
     return current
   })
@@ -145,7 +158,8 @@ export async function finalizeRound(id: string): Promise<void> {
 }
 
 /**
- * Delete a round. A round that has ever been synced (or is account-owned) is
+ * Delete a round. A round the server may hold (synced, or pushed and never
+ * answered) is
  * **soft-deleted** — a tombstone (`deletedAt` + `dirty`) that propagates the
  * delete to other devices (PHASE2.md §5.2). The tombstone is hidden from all
  * reads and retained locally until it is reaped after the 90-day TTL once it
