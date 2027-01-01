@@ -7,6 +7,7 @@ import { decidePush, isCursorStale, versionOf } from '@/domain/sync'
 import { sync, prepareMerge, clearAccountRounds, reapTombstones } from './syncClient'
 import { setSyncUser } from './syncState'
 import { useSyncStore } from './syncStore'
+import { importBackup } from '@/db/backup'
 
 /**
  * Integration tests for the sync engine glue (Dexie + fetch), which the pure
@@ -507,5 +508,53 @@ describe('compare-and-clear under a mid-flight edit (§11.4)', () => {
     // pushed on the next cycle — the compare-and-clear guard (§11.4).
     expect(r?.owner).toBe(USER)
     expect(r?.dirty).toBe(1)
+  })
+})
+
+describe('restoring a backup, then syncing', () => {
+  const backupOf = (r: Round) => ({ courses: [], rounds: [r], profile: null })
+  const live = async () => (await db.rounds.toArray()).filter((r) => !r.deletedAt)
+  const synced = () => round({ version: 1, owner: USER, dirty: 0, notes: 'keep me' })
+  const serverDeleted = () =>
+    server.seed({ ...round(), version: 2, deletedAt: '2026-07-10T00:00:00.000Z' })
+
+  it('keeps a round whose delete already synced, under a new id', async () => {
+    await db.rounds.add(synced())
+    server.seed({ ...synced(), id: 'r1' })
+    await db.rounds.update('r1', { deletedAt: '2026-07-10T00:00:00.000Z', dirty: 1 })
+    await sync(getToken, USER)
+    await importBackup(backupOf(synced()))
+    await sync(getToken, USER)
+    expect((await live()).map((r) => [r.id, r.notes])).toEqual([['r1~1', 'keep me']])
+    expect(server.docs.get('r1~1')?.deletedAt).toBeUndefined()
+    expect(server.docs.get('r1')?.deletedAt).toBeDefined()
+  })
+
+  it('keeps a restored round the server deleted without this device knowing', async () => {
+    serverDeleted()
+    // Fresh device: nothing local, so the restore cannot know about the delete.
+    await importBackup(backupOf(synced()))
+    await sync(getToken, USER)
+    await sync(getToken, USER)
+    expect((await live()).map((r) => [r.id, r.notes])).toEqual([['r1~1', 'keep me']])
+    expect(server.docs.get('r1~1')?.deletedAt).toBeUndefined()
+    expect((await db.rounds.get('r1~1'))?.restored).toBeUndefined()
+  })
+
+  it('rewinds the cursor so an already-pulled server state is seen again', async () => {
+    serverDeleted()
+    await db.syncState.put({ id: 'sync', userId: USER, lastPulledTs: server.clock + 10 })
+    await importBackup(backupOf(synced()))
+    await sync(getToken, USER)
+    expect((await live()).map((r) => r.id)).toEqual(['r1~1'])
+  })
+
+  it('lets a later delete from another device apply once the server has the round', async () => {
+    await importBackup(backupOf(synced()))
+    await sync(getToken, USER)
+    const stored = server.docs.get('r1')!
+    server.seed({ ...stored, version: stored.version + 1, deletedAt: '2026-07-20T00:00:00.000Z' })
+    await sync(getToken, USER)
+    expect(await live()).toEqual([])
   })
 })

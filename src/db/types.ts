@@ -105,6 +105,12 @@ export interface Round {
   /** Last server-stamped write time (server-authoritative; not the arbiter's
    * client clock). */
   serverUpdatedAt?: string
+  /**
+   * Set by a backup restore until the server accepts the round. If sync then
+   * finds the id was deleted, the round is kept as a copy under a new id rather
+   * than vanishing. Local-only; never sent.
+   */
+  restored?: 1
 }
 
 /** Local user profile. Single row, id === 'profile'. */

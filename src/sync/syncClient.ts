@@ -20,6 +20,7 @@ import {
   type PushAck,
   type SyncRound,
 } from '@/domain/sync'
+import { asRestoredCopy } from '@/domain/restore'
 import { getSyncState } from './syncState'
 import { useSyncStore, type SyncStatus } from './syncStore'
 
@@ -99,8 +100,25 @@ async function pushChanges(token: string, userId: string): Promise<void> {
   }
 }
 
-/** Pull remote changes since the cursor and apply LWW, paging until drained. */
-async function pullChanges(token: string, userId: string): Promise<void> {
+/** Store a revived restore under the first id in its chain that isn't deleted. */
+async function putRevived(round: Round): Promise<boolean> {
+  let candidate = round
+  for (;;) {
+    const existing = await db.rounds.get(candidate.id)
+    if (!existing) break
+    if (!existing.deletedAt) return false // the copy is already here
+    candidate = asRestoredCopy(candidate)
+  }
+  await db.rounds.put(candidate)
+  return true
+}
+
+/**
+ * Pull remote changes since the cursor and apply LWW, paging until drained.
+ * Resolves true if it created rounds that still need pushing.
+ */
+async function pullChanges(token: string, userId: string): Promise<boolean> {
+  let revivedAny = false
   const start = await getSyncState()
   // Keyset pagination over the server's total `(serverTs, id)` order. `sinceTs`
   // seeds from the persisted cursor (server-owned `serverTs`, epoch ms); the
@@ -127,7 +145,8 @@ async function pullChanges(token: string, userId: string): Promise<void> {
         await db.rounds.filter((r) => r.owner === userId).delete()
         await db.syncState.put({ id: 'sync', userId, lastPulledTs: 0 })
       })
-      return pullChanges(token, userId) // restart the run from the reset cursor
+      // Restart the run from the reset cursor.
+      return (await pullChanges(token, userId)) || revivedAny
     }
 
     const remote = data.rounds ?? []
@@ -138,15 +157,16 @@ async function pullChanges(token: string, userId: string): Promise<void> {
     await db.transaction('rw', db.rounds, db.syncState, async () => {
       for (const r of remote) {
         const local = (await db.rounds.get(r.id)) ?? null
-        const { round, changed } = applyPull(local, r, userId)
+        const { round, changed, revived } = applyPull(local, r, userId)
         if (changed) await db.rounds.put(round as Round)
+        if (revived && (await putRevived(revived))) revivedAny = true
       }
       const current = await db.syncState.get('sync')
       const next = Math.max(current?.lastPulledTs ?? 0, maxTs)
       await db.syncState.put({ id: 'sync', userId, lastPulledTs: next })
     })
 
-    if (!data.hasMore) return
+    if (!data.hasMore) return revivedAny
     sinceTs = maxTs
     sinceId = data.maxId ?? ''
   }
@@ -206,7 +226,7 @@ async function runSync(getToken: GetToken, userId: string): Promise<SyncStatus> 
   store.setStatus('syncing')
   try {
     await pushChanges(token, userId)
-    await pullChanges(token, userId)
+    if (await pullChanges(token, userId)) await pushChanges(token, userId)
     await reapTombstones()
     store.markSynced(Date.now())
     return 'synced'

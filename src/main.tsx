@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client'
 import { router } from './router'
 import { AppRoot } from './AppRoot'
 import { registerServiceWorker } from './pwa/registerServiceWorker'
+import { protectStoredRounds } from './pwa/persistentStorage'
 import { initAnalytics, loadGtagScript } from './analytics/gtag'
 import { startPageTracking } from './analytics/pageTracking'
 import './index.css'
@@ -12,6 +13,9 @@ const rootEl = document.getElementById('root')!
 // Register the SW and keep pinned home-screen installs current (autoUpdate
 // reloads once a new version is found; this triggers the check on foreground).
 registerServiceWorker()
+
+// Ask the browser to keep stored rounds (once there are any). Never blocks.
+protectStoredRounds()
 
 // Analytics: install the gtag command queue synchronously, so page views AND
 // custom events (round_started / round_completed) are captured from the very
