@@ -27,6 +27,8 @@ const DEFAULT_IP_DAILY_LIMIT = 12
 const DAY_MS = 86_400_000
 const SEARCH_FRESH_MS = 7 * DAY_MS
 const EMPTY_SEARCH_FRESH_MS = DAY_MS
+/** How long "no such course" is believed before the supplier is asked again. */
+const MISSING_FRESH_MS = DAY_MS
 const COURSE_FRESH_MS = 30 * DAY_MS
 /** How long an old response is still worth serving once it can't be refreshed. */
 const STALE_MS = 90 * DAY_MS
@@ -144,8 +146,8 @@ function createCourseLookup({
   const docId = (key) => `coursecache:${crypto.createHash('sha256').update(key).digest('hex')}`
 
   function isFresh(kind, entry) {
-    const ttl =
-      kind === 'course' ? COURSE_FRESH_MS : entry.empty ? EMPTY_SEARCH_FRESH_MS : SEARCH_FRESH_MS
+    let ttl = entry.empty ? EMPTY_SEARCH_FRESH_MS : SEARCH_FRESH_MS
+    if (kind === 'course') ttl = entry.missing ? MISSING_FRESH_MS : COURSE_FRESH_MS
     return now() - entry.storedAt < ttl
   }
 
@@ -159,10 +161,17 @@ function createCourseLookup({
     const doc = await store.read(docId(key), context)
     if (doc && doc.type === 'course-cache' && typeof doc.body === 'string') {
       if (!entry || doc.storedAt > entry.storedAt) {
-        entry = { body: doc.body, storedAt: doc.storedAt, empty: !!doc.empty }
+        entry = {
+          body: doc.body,
+          storedAt: doc.storedAt,
+          empty: !!doc.empty,
+          missing: !!doc.missing,
+        }
         remember(key, entry)
       }
     }
+    // An old "no such course" is never worth serving as a fallback.
+    if (entry?.missing && !isFresh(kind, entry)) return null
     return entry && now() - entry.storedAt < STALE_MS ? entry : null
   }
 
@@ -221,7 +230,9 @@ function createCourseLookup({
       SUPPLIER_COOLDOWN_MS / 1000,
     )
 
-  const stale = (entry) => respond(200, entry.body, { 'X-Course-Cache': 'stale' })
+  const fromCache = (entry, state) =>
+    respond(entry.missing ? 404 : 200, entry.body, { 'X-Course-Cache': state })
+  const stale = (entry) => fromCache(entry, 'stale')
 
   /** Go to the supplier for `key`. `ipLimited` marks a refusal specific to this caller. */
   async function refresh({ kind, key, path, ip, old, context }) {
@@ -278,7 +289,13 @@ function createCourseLookup({
       return orStale(supplierLimit())
     }
     // A 404 is a real answer about this id; don't paper over it with old data.
-    if (status === 404) return { response: respond(status, body) }
+    // Remember it for a course id, so asking again costs nothing.
+    if (status === 404) {
+      if (kind === 'course') {
+        await save(key, { body, storedAt: now(), empty: false, missing: true }, context)
+      }
+      return { response: respond(status, body) }
+    }
     return orStale(respond(status, body))
   }
 
@@ -290,7 +307,7 @@ function createCourseLookup({
         : `/v1/courses/${encodeURIComponent(value)}`
 
     const old = await cached(kind, key, context)
-    if (old && isFresh(kind, old)) return respond(200, old.body, { 'X-Course-Cache': 'hit' })
+    if (old && isFresh(kind, old)) return fromCache(old, 'hit')
 
     while (inflight.has(key)) {
       const shared = await inflight.get(key)
@@ -299,9 +316,7 @@ function createCourseLookup({
     }
     // Someone may have finished while we were reading storage.
     const latest = memory.get(key)
-    if (latest && isFresh(kind, latest)) {
-      return respond(200, latest.body, { 'X-Course-Cache': 'hit' })
-    }
+    if (latest && isFresh(kind, latest)) return fromCache(latest, 'hit')
 
     const pending = refresh({ kind, key, path, ip, old, context }).finally(() =>
       inflight.delete(key),
