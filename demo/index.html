@@ -82,6 +82,8 @@ table{width:100%;border-collapse:collapse}td{padding:12px 16px 12px 0;border-top
 <li><h3>Auth0 and Azure settings</h3><div><p>Auth0 needs a new application of type Native, for signing in inside the app, and a machine-to-machine application allowed only to delete users. Azure needs the matching settings. The steps are in <a href="https://github.com/mglace/golf-trax/blob/claude/festive-euler-d4y93x/docs/PHASE2-SETUP.md">the setup guide</a>.</p><p>Before the code is merged, check that the Cosmos database's default consistency is Session or stronger. If it is weaker, all syncing would stop.</p></div><p class="cost">Free</p></li>
 <li><h3>Permission to use the course data in store apps</h3><div><p>Ask GolfCourseAPI whether your plan covers apps sold or given away in the stores.</p></div><p class="cost">Ask them</p></li>
 <li><h3>Three facts for the privacy page</h3><div><p>Confirm that your terms with Microsoft, Auth0, Google and GolfCourseAPI require them to protect people's data as well as your own policy does. Apple wants the policy to say so, and the store check stays red until you confirm.</p><p>Look up how long Auth0 keeps sign-in logs on your plan, and how long your Cosmos database keeps backups.</p></div><p class="cost">Free</p></li>
+<li><h3>Pick the first version number</h3><div><p>The stores would show 0.1.0 today. Most apps launch as 1.0.0. Tell me which and I will set it in both.</p></div><p class="cost">Your call</p></li>
+<li><h3>Later, when you submit</h3><div><p>An email service for sign-in codes, since Auth0's built-in one is only for testing. An email inbox the store reviewers can sign in with. An answer to Apple's EU trader question. The signing keys, which GitHub needs to sign the apps. The <a href="https://github.com/mglace/golf-trax/blob/claude/festive-euler-d4y93x/docs/STORES.md">store guide</a> takes these one at a time.</p></div><p class="cost">Later</p></li>
 <li><h3>An iPhone and Apple Watch for an hour</h3><div><p>Battery use over a real round, and the feel of the watch outdoors, can only be measured on real devices. An Android phone with a Wear OS watch is useful too. This comes last.</p></div><p class="cost">Later</p></li>
 </ul>
 <p class="sub">No paid Mac build service is needed: the code is public, so GitHub's Macs build it free.</p>
@@ -91,17 +93,17 @@ table{width:100%;border-collapse:collapse}td{padding:12px 16px 12px 0;border-top
 <dl class="nums">
 <div><dt>Taps for a full round, was 69</dt><dd>20 to 23</dd></div>
 <div><dt>Earlier tests still passing</dt><dd>355 of 355</dd></div>
-<div><dt>Lost scores in the sealed tests</dt><dd>0 of 11,514</dd></div>
+<div><dt>Lost scores in the sealed tests</dt><dd>0 of 15,991</dd></div>
 <div><dt>Battery over four hours</dt><dd>Not yet</dd></div>
 </dl>
 <table><tbody>
 <tr><td>Scoring that survives disagreement</td><td>Working. This page runs it.</td></tr>
 <tr><td>One-tap phone screen</td><td>Working. The website keeps its keypad by default, with a switch. The store apps start on one-tap.</td></tr>
 <tr><td>Account deletion</td><td>Built, including the button in Settings. Tested against stand-ins, not yet against the live services.</td></tr>
-<tr><td>Android and Wear OS apps</td><td>Both build on GitHub, and the watch app opens on a simulated watch. The power-cut test on a simulated phone has not got as far as scoring yet, because of faults in the test script. Not yet run on a real device.</td></tr>
-<tr><td>iPhone and Apple Watch apps</td><td>The iPhone app builds with the watch app inside it, and passes its first tests on simulators. The first touch tests on the watch failed, and are running again with better reporting. Not yet run on a real device.</td></tr>
-<tr><td>Sealed four-hour round tests</td><td>No score was lost or wrong in any case: no signal for four hours, batteries dying mid-round, phone and watch disagreeing, two phones on one account, wrong clocks, lost messages and a phone restored from an old backup. A separate tester wrote and scored them. 155 of 157 cases pass. They use the phone app and the Wear OS scoring code. They do not cover the Apple Watch code, the radio link between real devices or a real power cut.</td></tr>
-<tr><td>Sharing one phone</td><td>The 2 failing cases, being fixed now. If you sign out with a round that never reached the cloud, the next person to sign in receives it. And if the app is killed within about a minute of signing out, you can be signed in again when it reopens.</td></tr>
+<tr><td>Android and Wear OS apps</td><td>Both build on GitHub. On a simulated Wear OS watch, all 18 holes came through four power cuts, two of them a fifth of a second after a score was saved. Every watch screen was checked on two sizes and at the largest text. On a simulated Android phone, every score came through two power cuts, and the round came back after its database was wiped. Not yet run on a real device.</td></tr>
+<tr><td>iPhone and Apple Watch apps</td><td>The iPhone app builds with the watch app inside it. Touch tests on a simulated Apple Watch passed on an earlier version. They are being rerun on this one, with a new test for finishing a round early. The Apple Watch and Wear OS scoring code gave the same answer at every step of hundreds of random rounds. Not yet run on a real device.</td></tr>
+<tr><td>Sealed four-hour round tests</td><td>All passed: 213 of 213 checks, with no score lost or wrong. They cover no signal for four hours, batteries dying mid-round, phone and watch disagreeing, two phones on one account, wrong clocks, lost messages and a phone restored from an old backup. A separate tester wrote and scored them. They use the phone app and the Wear OS scoring code. They do not cover the radio link between real devices.</td></tr>
+<tr><td>Sharing one phone</td><td>Fixed. A round belongs to whoever was signed in when it was made, and the next person never sees it. Signing out warns you first if a round would be lost, and stays signed out even if the app is killed.</td></tr>
 <tr><td>Yardage to the green</td><td>Waits for the course maps job.</td></tr>
 </tbody></table>
 </div></section>
