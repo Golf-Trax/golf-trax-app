@@ -41,6 +41,13 @@ async function powerOn() {
   await until('the package manager', () => adb('shell', 'pm', 'path', 'android').startsWith('package:'), 60_000)
   // Until then Android says that apps don't exist. It comes a while after "boot completed".
   await until('the phone to unlock its storage', () => adb('shell', 'am', 'get-started-user-state', '0').includes('RUNNING_UNLOCKED'), 120_000)
+  // A page on a sleeping screen draws nothing and answers no touches.
+  await until('the screen to stay on', () => {
+    adb('shell', 'svc', 'power', 'stayon', 'true')
+    adb('shell', 'input', 'keyevent', 'KEYCODE_WAKEUP')
+    adb('shell', 'wm', 'dismiss-keyguard')
+    return adb('shell', 'dumpsys', 'power').includes('mWakefulness=Awake')
+  })
 }
 
 /** SIGKILL for the whole process group: the launcher and the machine it runs. */
@@ -169,7 +176,15 @@ try {
 } catch (err) {
   try {
     screenshot('phone-failure')
-    writeFileSync(path.join(shots, 'logcat.txt'), adbRaw('logcat', '-d', '-t', '5000'))
+    const log = adbRaw('logcat', '-d', '-t', '5000').toString()
+    writeFileSync(path.join(shots, 'logcat.txt'), log)
+    // Asleep, covered by another window, or frozen? The pictures can't be had from everywhere.
+    console.log(/mWakefulness=\w+/.exec(adb('shell', 'dumpsys', 'power'))?.[0])
+    console.log(/mCurrentFocus=.*/.exec(adb('shell', 'dumpsys', 'window'))?.[0])
+    const ours = log.split('\n').filter((l) => /golftrax|chromium|Capacitor|ANR|FATAL|AndroidRuntime/i.test(l))
+    console.log(ours.slice(-80).join('\n'))
+    const png = adbRaw('exec-out', 'screencap', '-p').toString('base64')
+    for (const part of png.match(/.{1,4000}/g)) console.log(`PNG phone-failure ${part}`)
   } catch {
     // The phone may be off; the first error is the one to report.
   }
