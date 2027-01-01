@@ -107,3 +107,11 @@ test('a spent budget answers 429 with a reason, and cached answers still work', 
   assert.equal((await search('pine ridge')).status, 200)
   assert.equal((await course('abc')).status, 200)
 })
+
+test('a hand-entered (negative) course id never reaches the supplier', async () => {
+  const before = supplierCalls
+  process.env.GOLF_API_DAILY_BUDGET = '1000'
+  process.env.GOLF_API_IP_DAILY_LIMIT = '1000'
+  assert.equal((await course('-1')).status, 404)
+  assert.equal(supplierCalls - before, 0)
+})

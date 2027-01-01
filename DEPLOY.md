@@ -75,7 +75,7 @@ to GolfCourseAPI. All optional:
 | App setting | Default | Purpose |
 | --- | --- | --- |
 | `GOLF_API_DAILY_BUDGET` | `32` | Most supplier calls per UTC day, for everyone together. Keep it just under your plan's allowance. `0` stops all calls (cached answers still serve). |
-| `GOLF_API_IP_DAILY_LIMIT` | `12` | Most supplier calls per client network per UTC day. |
+| `GOLF_API_IP_DAILY_LIMIT` | `12` | Most supplier calls per client network (IPv4 address or IPv6 /64) per UTC day. Golfers behind one carrier address share it. |
 | `COURSE_CACHE_CONTAINER` | `shares` | Cosmos container (partition key `/id`, TTL on) holding the cache and counters. |
 
 **Configure Cosmos for the budget to be a real limit.** With `COSMOS_ENDPOINT` /

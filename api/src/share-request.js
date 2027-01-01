@@ -69,28 +69,15 @@ function shareIdFromPath(request) {
 }
 
 /**
- * Best-effort client IP for rate limiting.
+ * Best-effort client IP for rate limiting, as recorded by the platform rather
+ * than claimed by the caller.
  *
- * Takes the first hop (the closest thing to the real client) and strips the
- * port, without which every request from one client counts separately.
- * IPv6 addresses arrive bracketed, so only strip a trailing `:digits` when the
- * remainder still looks like an address rather than part of the IPv6 itself.
- */
-function clientIp(request) {
-  const raw =
-    request.headers.get('x-forwarded-for') || request.headers.get('x-ms-forwarded-client-ip') || ''
-  return hopAddress(raw.split(',')[0])
-}
-
-/**
- * The client address as recorded by the platform rather than claimed by the
- * caller.
- *
- * `clientIp` takes the FIRST `x-forwarded-for` hop, which the caller can set to
- * anything. Proxies append, and Static Web Apps was observed to add two hops
- * (visitor, then its own front end), so the second from the end is the visitor
- * whatever was sent ahead of it. Used only as a secondary limit: if the platform
- * chain ever changes, the global budget in course-lookup.js still holds.
+ * The FIRST `x-forwarded-for` hop can be set to anything by the caller. Proxies
+ * append, and Static Web Apps was observed to add two hops (visitor, then its
+ * own front end), so the second from the end is the visitor whatever was sent
+ * ahead of it. Ports are stripped, without which every request from one client
+ * counts separately. If the platform chain ever changes, the course-search
+ * global budget in course-lookup.js still holds.
  */
 function proxyClientIp(request) {
   const hops = (request.headers.get('x-forwarded-for') || '')
@@ -99,6 +86,14 @@ function proxyClientIp(request) {
     .filter(Boolean)
   if (hops.length === 0) return null
   return hopAddress(hops[Math.max(0, hops.length - 2)])
+}
+
+/** As {@link proxyClientIp}, falling back for hosts that send no forwarding chain. */
+function clientIp(request) {
+  return (
+    proxyClientIp(request) ??
+    hopAddress((request.headers.get('x-ms-forwarded-client-ip') || '').split(',')[0])
+  )
 }
 
 /** One forwarded hop with its port removed, or null. */

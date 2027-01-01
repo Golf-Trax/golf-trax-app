@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { useCourseSearch } from './useCourseSearch'
+import { MIN_QUERY_LENGTH } from './searchTiming'
 import { useGeolocation } from './useGeolocation'
 import { SearchBar } from './SearchBar'
 import { CourseCard } from './CourseCard'
@@ -144,7 +145,7 @@ export function CourseSearchPage() {
           </button>
         )}
 
-        {status === 'idle' && query.trim().length < 2 && (
+        {status === 'idle' && query.trim().length < MIN_QUERY_LENGTH && (
           <>
             <NearYou geo={geo} onSelect={handleSelect} />
             <RecentlyPlayed onSelect={handleSelect} />
