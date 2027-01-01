@@ -15,9 +15,13 @@ final class CommandLineTests: TemporaryDirectoryTestCase {
         private let output = Pipe()
         private var buffered = Data()
 
-        init(_ store: URL) throws {
+        convenience init(_ store: URL) throws {
+            try self.init(arguments: ["--dir", store.path])
+        }
+
+        init(arguments: [String]) throws {
             process.executableURL = try Session.executable()
-            process.arguments = ["--dir", store.path]
+            process.arguments = arguments
             process.standardInput = input
             process.standardOutput = output
             try process.run()
@@ -39,7 +43,18 @@ final class CommandLineTests: TemporaryDirectoryTestCase {
         }
 
         func send(_ command: JSON) {
-            input.fileHandleForWriting.write(Data((command.text + "\n").utf8))
+            send(line: command.text)
+        }
+
+        func send(line: String) {
+            input.fileHandleForWriting.write(Data((line + "\n").utf8))
+        }
+
+        /// End of input, which ends a healthy process with status 0.
+        func finish() -> Int32 {
+            try? input.fileHandleForWriting.close()
+            process.waitUntilExit()
+            return process.terminationStatus
         }
 
         func reply() throws -> JSON {
@@ -50,7 +65,7 @@ final class CommandLineTests: TemporaryDirectoryTestCase {
                     return try XCTUnwrap(JSON(parsing: String(decoding: line, as: UTF8.self)))
                 }
                 let more = output.fileHandleForReading.availableData
-                if more.isEmpty { throw StoreError.notAMessage }
+                if more.isEmpty { throw CocoaError(.fileReadUnknown) }
                 buffered.append(more)
             }
         }
@@ -102,6 +117,57 @@ final class CommandLineTests: TemporaryDirectoryTestCase {
         guard case .watch? = published["message"]?.stringValue.flatMap(parseMessage) else {
             return XCTFail("publish did not reply with a watch message")
         }
+    }
+
+    func testRefusedCommandsStoreNothing() throws {
+        let session = try Session(folder("store"))
+        defer { session.kill() }
+        _ = try session.ask(receive)
+        let before = try session.ask(card)
+        let bad = [
+            #"{"cmd":"enter","round":"round-1","hole":7,"score":31,"now":1}"#,
+            #"{"cmd":"enter","round":"round-1","hole":7,"score":5,"putts":21,"now":1}"#,
+            #"{"cmd":"enter","round":"round-1","hole":7,"score":"5","now":1}"#,
+            #"{"cmd":"enter","round":"round-1","hole":7,"score":5,"now":1.5}"#,
+            #"{"cmd":"enter","round":"round-1","hole":7,"score":5,"now":null}"#,
+            #"{"cmd":"enter","round":"round-1","score":5,"now":1}"#,
+            #"{"cmd":"enter","round":"other","hole":7,"score":5,"now":1}"#,
+            #"{"cmd":"finish","now":1}"#,
+            #"{"cmd":"card","round":"other"}"#,
+            #"{"cmd":"receive"}"#,
+            #"{"cmd":"dance"}"#,
+            "{}", "3", "{\"cmd\":",
+        ]
+        for line in bad {
+            session.send(line: line)
+            let reply = try session.reply()
+            XCTAssertEqual(reply["ok"], JSON.bool(false), line)
+            XCTAssertNotNil(reply["error"]?.stringValue, line)
+        }
+        // Blank lines get no reply, and a message that isn't one is ignored.
+        session.send(line: "")
+        session.send(line: "  ")
+        let ignored = JSON.object(["cmd": .string("receive"), "message": .string("hello")])
+        XCTAssertEqual(try session.ask(ignored), JSON.object(["ok": .bool(true)]))
+        XCTAssertEqual(try session.ask(card), before)
+    }
+
+    func testStoreOutlivesTheProcessAndHasOneOwner() throws {
+        let first = try Session(folder("new/store"))
+        _ = try first.ask(receive)
+        _ = try first.ask(enter(7, .int(5)))
+        let second = try Session(folder("new/store"))
+        XCTAssertEqual(second.finish(), 1, "the store is in use")
+        XCTAssertEqual(first.finish(), 0)
+
+        let third = try Session(folder("new/store"))
+        XCTAssertEqual(try third.ask(card)["holes"]?.arrayValue?[6]["score"], JSON.int(5))
+        XCTAssertEqual(third.finish(), 0)
+    }
+
+    func testUsage() throws {
+        XCTAssertEqual(try Session(arguments: []).finish(), 2)
+        XCTAssertEqual(try Session(arguments: ["--store", "x"]).finish(), 2)
     }
 
     func testKillLosesNothingRepliedTo() throws {

@@ -2,10 +2,15 @@
 // line, one JSON reply per output line, printed only once the change is on storage.
 import Foundation
 import ScoreCore
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
-func fail(_ message: String) -> Never {
+func fail(_ message: String, code: Int32) -> Never {
     FileHandle.standardError.write(Data((message + "\n").utf8))
-    exit(2)
+    exit(code)
 }
 
 func reply(_ json: JSON) {
@@ -27,10 +32,10 @@ func field(_ command: JSON, _ key: String) throws -> String {
 
 func timestamp(_ command: JSON) throws -> Int64 {
     guard let value = command["now"] else { return ScoreStore.wallClock() }
-    guard let now = value.numberValue, abs(now) <= Double(JSON.maxSafeInteger) else {
-        throw CommandError(description: "now must be milliseconds")
+    guard let now = value.int64Value else {
+        throw CommandError(description: "now must be a whole number")
     }
-    return Int64(now.rounded(.down))
+    return now
 }
 
 /// Omitted = untouched, null = clear.
@@ -74,15 +79,29 @@ func run(_ line: String, _ store: ScoreStore) throws -> JSON {
     }
 }
 
+/// Two processes on one store would each miss the other's taps, so the second is refused.
+/// The system releases the lock however this process ends, so it is never given back.
+/// The watch app needs none: watchOS runs one copy of it.
+func lock(_ directory: URL) throws {
+    let path = directory.appendingPathComponent("lock").path
+    let descriptor = open(path, O_RDWR | O_CREAT | O_CLOEXEC, mode_t(0o600))
+    guard descriptor >= 0, flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
+        throw CommandError(description: "\(directory.path) can't be locked; is another process using it?")
+    }
+}
+
 let arguments = CommandLine.arguments
 guard arguments.count == 3, arguments[1] == "--dir" else {
-    fail("usage: scorecore --dir <store>")
+    fail("usage: scorecore --dir <store>", code: 2)
 }
 
 do {
-    let store = try ScoreStore(directory: URL(fileURLWithPath: arguments[2], isDirectory: true))
+    let directory = URL(fileURLWithPath: arguments[2], isDirectory: true)
+    try DurableFile.createDirectory(directory)
+    try lock(directory)
+    let store = try ScoreStore(directory: directory)
     while let line = readLine() {
-        if line.isEmpty { continue }
+        if line.allSatisfy({ $0.isWhitespace }) { continue }
         do {
             reply(try run(line, store))
         } catch {
@@ -90,5 +109,5 @@ do {
         }
     }
 } catch {
-    fail("can't open the store: \(error)")
+    fail("can't open the store: \(error)", code: 1)
 }

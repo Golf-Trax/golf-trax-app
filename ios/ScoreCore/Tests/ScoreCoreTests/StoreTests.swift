@@ -144,6 +144,21 @@ final class StoreTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(reopened.round(round)?.ops.count, (before.first?.ops.count ?? 0) + 1)
     }
 
+    /// Damage after compaction still costs one tap, not the round.
+    func testCompactionKeepsOneLinePerTap() throws {
+        let store = try started()
+        for hole in 1...5 {
+            try store.enter(round: round, hole: hole, entry: ScoreEntry(score: .set(4), putts: .set(2)), now: Int64(hole))
+        }
+        try store.compact()
+        var bytes = try journalBytes()
+        XCTAssertEqual(bytes.filter { $0 == 0x0A }.count, 7, "device, round, five taps")
+        bytes[bytes.count - 20] ^= 0x01
+        try write(bytes, "damaged")
+        let card = try XCTUnwrap(try ScoreStore(directory: folder("damaged")).card(round))
+        XCTAssertEqual(card.holes.prefix(5).map { $0.score }, [4, 4, 4, 4, nil])
+    }
+
     /// A crash during compaction leaves a part-written temporary file beside the journal.
     func testInterruptedCompactionIsHarmless() throws {
         let store = try started()
@@ -212,6 +227,37 @@ final class StoreTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(store.round(round)?.isOnPhone, true)
         try store.enter(round: round, hole: 1, entry: ScoreEntry(score: .set(4)), now: 3)
         XCTAssertEqual(store.round(round)?.isOnPhone, false)
+    }
+
+    /// Days later the phone no longer lists a finished round; that alone proves nothing new.
+    func testARoundThePhoneStopsListing() throws {
+        let store = try started()
+        try store.finish(round: round, now: 2)
+        let finished = LinkRound(seed: sampleSeed(), ops: try XCTUnwrap(store.round(round)?.ops))
+        try store.receive(phoneMessage([finished], sentAt: 2))
+        XCTAssertFalse(try store.receive(phoneMessage([], sentAt: 3)))
+        XCTAssertEqual(store.round(round)?.isOnPhone, true)
+        try store.compact()
+        let reopened = try ScoreStore(directory: folder("store"))
+        XCTAssertEqual(reopened.round(round)?.isOnPhone, true)
+
+        // A different phone has never shown that it holds the round.
+        let other = PhoneMessage(device: "p-00000002", sentAt: 4, active: "round-2", rounds: [], gone: []).json.text
+        XCTAssertTrue(try reopened.receive(other))
+        XCTAssertEqual(reopened.round(round)?.isOnPhone, false)
+
+        // The first one has, so its next round replaces the card.
+        try store.receive(phoneMessage([], active: "round-2", sentAt: 5))
+        XCTAssertNil(store.round(round))
+    }
+
+    func testAnythingElseIsIgnored() throws {
+        let store = try started()
+        let before = store.rounds
+        for text in ["", "hello", "{}", "[1]", store.publish(now: 5)] {
+            XCTAssertFalse(try store.receive(text), text)
+        }
+        XCTAssertEqual(store.rounds, before)
     }
 
     func testADeletedRoundIsDropped() throws {

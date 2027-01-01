@@ -6,19 +6,17 @@ public struct HeldRound: Equatable, Sendable {
     public var id: String
     public var seed: RoundSeed?
     public var ops: [ScoreOp]
-    /// The phone's latest message held every op here.
+    /// Finished, and the phone has shown it holds every op here. Kept only to be looked at.
     public var isOnPhone = false
 }
 
 public enum StoreError: Error, Equatable, CustomStringConvertible {
-    case notAMessage
     case unknownRound
     case unknownHole
     case invalidValue
 
     public var description: String {
         switch self {
-        case .notAMessage: return "not a phone message"
         case .unknownRound: return "unknown round"
         case .unknownHole: return "unknown hole"
         case .invalidValue: return "invalid value"
@@ -39,11 +37,15 @@ struct StoreRecord {
     var rounds: [LinkRound] = []
     var ops: [ScoreOp] = []
     var onPhone: [String] = []
+    var notOnPhone: [String] = []
+    /// The phone the last message came from, when that changes.
+    var phone: String?
     var active = Active.unchanged
 
     var isEmpty: Bool {
         if case .set = active { return false }
-        return device == nil && drop.isEmpty && rounds.isEmpty && ops.isEmpty && onPhone.isEmpty
+        return device == nil && phone == nil && drop.isEmpty && rounds.isEmpty && ops.isEmpty
+            && onPhone.isEmpty && notOnPhone.isEmpty
     }
 
     var json: JSON {
@@ -53,6 +55,8 @@ struct StoreRecord {
         if !rounds.isEmpty { members["rounds"] = .array(rounds.map { $0.json }) }
         if !ops.isEmpty { members["ops"] = .array(ops.map { $0.json }) }
         if !onPhone.isEmpty { members["onPhone"] = .array(onPhone.map { JSON.string($0) }) }
+        if !notOnPhone.isEmpty { members["notOnPhone"] = .array(notOnPhone.map { JSON.string($0) }) }
+        if let phone { members["phone"] = .string(phone) }
         if case .set(let id, let sentAt) = active {
             members["active"] = .string(id)
             members["activeAt"] = JSON(number: sentAt)
@@ -73,6 +77,8 @@ struct StoreRecord {
             return parseOp(item, round: round, holeNumbers: Array(1...18))
         }
         onPhone = (json["onPhone"]?.arrayValue ?? []).compactMap { $0.stringValue }
+        notOnPhone = (json["notOnPhone"]?.arrayValue ?? []).compactMap { $0.stringValue }
+        phone = json["phone"]?.stringValue
         if let id = json["active"]?.stringValue {
             active = .set(id, sentAt: json["activeAt"]?.numberValue ?? 0)
         }
@@ -82,6 +88,8 @@ struct StoreRecord {
 struct StoreState {
     var device: String?
     var rounds: [HeldRound] = []
+    /// The phone the last message came from.
+    var phone: String?
     var active: String?
     var activeAt = -Double.infinity
 
@@ -129,6 +137,10 @@ struct StoreState {
         for id in record.onPhone {
             if let index = index(of: id) { rounds[index].isOnPhone = true }
         }
+        for id in record.notOnPhone {
+            if let index = index(of: id) { rounds[index].isOnPhone = false }
+        }
+        if let id = record.phone { phone = id }
         if case .set(let id, let sentAt) = record.active {
             active = id
             activeAt = sentAt
@@ -205,7 +217,9 @@ public final class ScoreStore {
 
     // MARK: Changing
 
-    /// Take in a phone message. Returns whether anything held here changed.
+    /// Take in a phone message. Returns whether anything held here changed. Anything that
+    /// isn't one changes nothing. A finished round the phone has in full stays, to be
+    /// looked at, until another is being played.
     @discardableResult
     public func receive(_ text: String) throws -> Bool {
         switch parseMessage(text) {
@@ -215,7 +229,7 @@ public final class ScoreStore {
             try DurableFile.replace(newerMessage, with: Array(text.utf8))
             return false
         case .watch, .none:
-            throw StoreError.notAMessage
+            return false
         }
     }
 
@@ -233,20 +247,29 @@ public final class ScoreStore {
         if let active = message.active, active != state.active, message.sentAt >= state.activeAt {
             record.active = .set(active, sentAt: message.sentAt)
         }
+        let isSamePhone = state.phone.map { sameText($0, message.device) } ?? false
+        if !isSamePhone { record.phone = message.device }
+
         var next = state
         next.apply(record)
-        let shown = next.current
-        for held in next.rounds where watchMayDrop(round: held.id, held: held.ops, phone: message) {
+        for held in next.rounds {
+            let before = round(held.id)
             let isGone = message.gone.contains { sameText($0, held.id) }
-            let wasHeld = round(held.id) != nil
-            if !isGone, wasHeld, let shown, sameText(shown.id, held.id) {
-                // Finished and safely on the phone, but still the card on screen.
-                if !held.isOnPhone { record.onPhone.append(held.id) }
-                continue
+            // The phone stops listing old rounds; that takes back nothing it showed before.
+            let isListed = message.rounds.contains { sameText($0.seed.id, held.id) }
+            let wasOnPhone = before?.isOnPhone ?? false
+            let isOnPhone = watchMayDrop(round: held.id, held: held.ops, phone: message)
+                || (!isListed && isSamePhone && wasOnPhone)
+            let isAnotherActive = message.active.map { !sameText($0, held.id) } ?? false
+            if isGone || (isOnPhone && (before == nil || isAnotherActive)) {
+                record.rounds.removeAll { sameText($0.seed.id, held.id) }
+                record.ops.removeAll { sameText($0.round, held.id) }
+                if before != nil { record.drop.append(held.id) }
+            } else if isOnPhone && !held.isOnPhone {
+                record.onPhone.append(held.id)
+            } else if !isOnPhone && held.isOnPhone {
+                record.notOnPhone.append(held.id)
             }
-            record.rounds.removeAll { sameText($0.seed.id, held.id) }
-            record.ops.removeAll { sameText($0.round, held.id) }
-            if wasHeld { record.drop.append(held.id) }
         }
         if record.isEmpty { return false }
         try commit(record)
@@ -294,19 +317,33 @@ public final class ScoreStore {
     func compact() throws {
         var header = StoreRecord()
         header.device = device
+        header.phone = state.phone
         if let active = state.active {
             header.active = .set(active, sentAt: state.activeAt)
         }
         var payloads = [header.json.text]
         for held in state.rounds {
-            var record = StoreRecord()
-            if held.isOnPhone { record.onPhone = [held.id] }
             if let seed = held.seed {
-                record.rounds = [LinkRound(seed: seed, ops: held.ops)]
-            } else {
-                record.ops = held.ops
+                var record = StoreRecord()
+                record.rounds = [LinkRound(seed: seed, ops: [])]
+                payloads.append(record.json.text)
             }
-            payloads.append(record.json.text)
+            // Still one line per tap, so later damage costs no more than it did before.
+            var tap = StoreRecord()
+            for op in held.ops {
+                if let first = tap.ops.first, first.t != op.t || first.device != op.device {
+                    payloads.append(tap.json.text)
+                    tap.ops = []
+                }
+                tap.ops.append(op)
+            }
+            if !tap.ops.isEmpty { payloads.append(tap.json.text) }
+            if held.isOnPhone {
+                // After the ops, each of which takes this back.
+                var record = StoreRecord()
+                record.onPhone = [held.id]
+                payloads.append(record.json.text)
+            }
         }
         try journal.compact(to: payloads)
         compactAbove = max(ScoreStore.smallestCompaction, journal.length * 4)
@@ -319,12 +356,10 @@ public final class ScoreStore {
         if case .newer? = parseMessage(text) { return }
         do {
             try receive(text)
-        } catch is StoreError {
-            // Not a message after all; nothing to keep.
+            try DurableFile.remove(newerMessage)
         } catch {
-            return
+            // Still there for the next launch.
         }
-        try? DurableFile.remove(newerMessage)
     }
 
     // MARK: Identifiers

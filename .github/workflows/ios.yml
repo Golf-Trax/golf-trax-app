@@ -33,6 +33,27 @@ jobs:
       - run: swift --version
       - run: swift test --package-path ios/ScoreCore
 
+      # The watch's scoring as a Linux program, for the offline round tests. Static, so it
+      # runs where Swift isn't installed.
+      - name: Build the command-line watch
+        if: runner.os == 'Linux'
+        run: |
+          build=(swift build -c release --static-swift-stdlib --package-path ios/ScoreCore --product scorecore)
+          "${build[@]}"
+          mkdir -p ios/build/cli
+          cp "$("${build[@]}" --show-bin-path)/scorecore" ios/build/cli/scorecore
+          ldd ios/build/cli/scorecore
+          python3 ios/scripts/smoke-cli.py ios/build/cli/scorecore
+
+      - name: Upload the command-line watch
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: scorecore-swift-linux
+          path: ios/build/cli/scorecore
+          if-no-files-found: error
+          retention-days: 14
+
   apps:
     name: iPhone and Watch apps
     # Capacitor 9 needs Xcode 27, which macos-latest does not have yet.
@@ -79,7 +100,19 @@ jobs:
             -derivedDataPath "$DERIVED" -resultBundlePath ios/build/App.xcresult \
             CODE_SIGNING_ALLOWED=NO | xcbeautify --renderer github-actions
 
+      # On the smallest watch, where touches are hardest. Raw output: it has the cell sizes.
+      - name: Touch tests on the watch
+        timeout-minutes: 20
+        run: |
+          xcodebuild test -project ios/App/App.xcodeproj -scheme GolfTraxWatch \
+            -destination "platform=watchOS Simulator,id=$WATCH_SMALL" \
+            -derivedDataPath "$DERIVED" -resultBundlePath ios/build/Watch.xcresult \
+            CODE_SIGNING_ALLOWED=NO
+
+      # Pictures to look at, not a check: a slow simulator must not hide the tests' results.
       - name: Screenshots
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
         run: ios/scripts/screenshots.sh "$DERIVED/Build/Products" ios/build/screenshots
 
       - name: Upload screenshots
@@ -90,14 +123,6 @@ jobs:
           path: ios/build/screenshots/
           if-no-files-found: warn
           retention-days: 14
-
-      # On the smallest watch, where touches are hardest. Raw output: it has the cell sizes.
-      - name: Touch tests on the watch
-        run: |
-          xcodebuild test -project ios/App/App.xcodeproj -scheme GolfTraxWatch \
-            -destination "platform=watchOS Simulator,id=$WATCH_SMALL" \
-            -derivedDataPath "$DERIVED" -resultBundlePath ios/build/Watch.xcresult \
-            CODE_SIGNING_ALLOWED=NO
 
       - name: Upload test results
         if: ${{ failure() }}
