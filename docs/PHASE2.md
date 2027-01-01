@@ -509,6 +509,8 @@ restored as a copy under a new id (`{id}~1`, then `~2`, …). If the delete is
 only discovered at the next sync, the client makes that copy then, using the
 local-only `restored` marker, which clears once the server accepts the round or
 the golfer edits it.
+A `~N` copy with no server history does not yield to a different round pulled
+under its id, since another device can have made it: both are kept.
 Importing rewinds the pull cursor to 0 so the next sync re-reads server state
 (`syncedAt` is kept).
 

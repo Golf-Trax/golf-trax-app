@@ -921,3 +921,79 @@ describe('faults found by multi-device simulation', () => {
     expect(server.docs.get('r1')?.deletedAt).toBeDefined()
   })
 })
+
+describe('faults found by reviewing the pull rules', () => {
+  const live = async () => (await db.rounds.toArray()).filter((r) => !r.deletedAt)
+  const notes = async () => (await live()).map((r) => r.notes).sort()
+  const at = (day: string) => `2026-07-${day}T00:00:00.000Z`
+
+  it('does not let a kept conflict copy yield to another copy under its new id', async () => {
+    server.seed({ ...round({ notes: 'first copy' }), id: 'r1~1', version: 1 })
+    server.seed({ ...round({ notes: 'theirs' }), version: 2 })
+    // Another device's copy, later in the same pull than the conflict.
+    server.seed({ ...round({ notes: 'third copy', updatedAt: at('20') }), id: 'r1~2', version: 1 })
+    await db.rounds.add(
+      round({ owner: USER, version: 1, notes: 'mine', updatedAt: at('02') }),
+    )
+    await sync(getToken, USER)
+    await sync(getToken, USER)
+    expect(await notes()).toEqual(['first copy', 'mine', 'theirs', 'third copy'])
+  })
+
+  it('keeps a restored copy of a deleted round beside a different copy under the same id', async () => {
+    server.seed({ ...round(), version: 2, deletedAt: at('10') })
+    server.seed({ ...round({ notes: 'their copy', updatedAt: at('20') }), id: 'r1~1', version: 1 })
+    await db.rounds.add(round({ owner: USER, version: 2, dirty: 0, deletedAt: at('10') }))
+    await importBackup({ courses: [], profile: null, rounds: [round({ notes: 'backed up' })] })
+    await sync(getToken, USER)
+    await sync(getToken, USER)
+    expect(await notes()).toEqual(['backed up', 'their copy'])
+  })
+
+  it('still recognises its own lost write after many failed retries of a later edit', async () => {
+    await db.rounds.add(round({ notes: 'first' }))
+    const real = global.fetch
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      await real(input, init)
+      throw new Error('reply lost')
+    }) as unknown as typeof fetch
+    await sync(getToken, USER)
+    await updateRoundNotes('r1', 'second')
+    global.fetch = vi.fn(async () => {
+      throw new Error('no signal')
+    }) as unknown as typeof fetch
+    for (let i = 0; i < 12; i++) await sync(getToken, USER)
+    global.fetch = real
+    await sync(getToken, USER)
+    await sync(getToken, USER)
+    expect(await notes()).toEqual(['second'])
+    expect(server.docs.get('r1')?.notes).toBe('second')
+  })
+
+  it('keeps the cursor rewind of a restore made while a pull was in flight', async () => {
+    server.seed({ ...round({ notes: 'theirs', updatedAt: at('20') }), version: 2 })
+    await db.syncState.put({
+      id: 'sync',
+      userId: USER,
+      lastPulledTs: server.clock + 1000,
+      syncedAt: NOW_MS,
+    })
+    const real = global.fetch
+    let restored = false
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const response = await real(input, init)
+      if (!restored && String(input).includes('sync/pull')) {
+        restored = true
+        await importBackup({
+          courses: [],
+          profile: null,
+          rounds: [round({ owner: USER, version: 1, notes: 'theirs' })],
+        })
+      }
+      return response
+    }) as unknown as typeof fetch
+    await sync(getToken, USER)
+    await sync(getToken, USER)
+    expect(await db.rounds.get('r1')).toMatchObject({ version: 2, dirty: 0, notes: 'theirs' })
+  })
+})

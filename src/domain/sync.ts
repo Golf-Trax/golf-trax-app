@@ -182,8 +182,12 @@ export function applyPull(local: Round | null, remote: SyncRound, accountId: str
   }
   if (sameContent(local, remote as Round)) return { round: applied(), changed: true }
 
-  // A restored backup older than the server's copy yields to it (§11.13).
-  if (local.restored && remote.updatedAt >= local.updatedAt) {
+  // A restored backup older than the server's copy yields to it (§11.13). Not a
+  // copy id (`~N`) with no server history: another device can have made a
+  // different copy under the same id, so the remote one need not be a later
+  // version of this one.
+  const ownCopy = lv === 0 && /~\d+$/.test(local.id)
+  if (local.restored && !ownCopy && remote.updatedAt >= local.updatedAt) {
     if (remote.notes !== undefined || local.notes === undefined) {
       return { round: applied(), changed: true }
     }

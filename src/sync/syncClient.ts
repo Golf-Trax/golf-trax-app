@@ -86,7 +86,9 @@ async function pushChanges(token: string, userId: string): Promise<void> {
       .where('id')
       .anyOf(page.map((r) => r.id))
       .modify((r) => {
-        r.sent = [...(r.sent ?? []), r.updatedAt].slice(-10)
+        // Retries of one edit take one slot, so they can't push out an earlier
+        // copy that did arrive.
+        r.sent = [...(r.sent ?? []).filter((t) => t !== r.updatedAt), r.updatedAt].slice(-10)
         if (!r.owner || r.owner === 'local') r.owner = userId
       })
     const res = await apiFetch('sync/push', token, {
@@ -162,6 +164,10 @@ async function pullChanges(token: string, userId: string, resync = false): Promi
       : [],
   )
   let startedAt: number | undefined
+  // The cursor as this run last saw it. A restore rewinds it, possibly while a
+  // page is in flight, and that must survive the rest of the run.
+  let stored = same ? start.lastPulledTs : 0
+  let rewound = false
   for (;;) {
     const res = await apiFetch(
       `sync/pull?since=${sinceTs}&sinceId=${encodeURIComponent(sinceId)}&limit=${SYNC_PAGE_LIMIT}&syncedAt=${syncedAt}`,
@@ -199,10 +205,12 @@ async function pullChanges(token: string, userId: string, resync = false): Promi
       }
       const current = await db.syncState.get('sync')
       const cursor = current?.userId === userId ? current : undefined
+      rewound ||= cursor !== undefined && cursor.lastPulledTs < stored
+      stored = rewound ? (cursor?.lastPulledTs ?? 0) : Math.max(cursor?.lastPulledTs ?? 0, maxTs)
       await db.syncState.put({
         id: 'sync',
         userId,
-        lastPulledTs: Math.max(cursor?.lastPulledTs ?? 0, maxTs),
+        lastPulledTs: stored,
         syncedAt: data.hasMore ? cursor?.syncedAt : startedAt,
       })
     })

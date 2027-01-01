@@ -337,3 +337,25 @@ describe('applyPull when the server recreated a round after its tombstone expire
     expect(applyPull(local, remote, ACCOUNT).changed).toBe(false)
   })
 })
+
+describe('a restored copy meeting another round under its copy id', () => {
+  const remote = {
+    ...round({ notes: 'theirs', updatedAt: '2026-07-20T00:00:00.000Z', version: 1 }),
+    id: 'r1~1',
+  } as SyncRound
+  const local = (over: Partial<Round>): Round => ({
+    ...round({ owner: ACCOUNT, notes: 'mine', restored: 1, dirty: 1, ...over }),
+    id: 'r1~1',
+  })
+
+  it('keeps both when the local copy has no server history', () => {
+    const result = applyPull(local({ version: undefined }), remote, ACCOUNT)
+    expect(result.revived).toMatchObject({ id: 'r1~2', notes: 'mine' })
+  })
+
+  it('still yields a restored copy that was built on a server version', () => {
+    const result = applyPull(local({ version: 1 }), { ...remote, version: 2 }, ACCOUNT)
+    expect(result.revived).toBeUndefined()
+    expect(result.round.notes).toBe('theirs')
+  })
+})
