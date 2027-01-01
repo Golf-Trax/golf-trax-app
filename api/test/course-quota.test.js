@@ -9,11 +9,17 @@
 
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { app } = require('@azure/functions')
+const Module = require('node:module')
 
+// CI runs this suite without installing api/ dependencies, so stand in for the
+// Functions runtime rather than loading it.
 const handlers = {}
-app.http = (name, options) => {
-  handlers[name] = options.handler
+const load = Module._load
+Module._load = function (request, ...rest) {
+  if (request === '@azure/functions') {
+    return { app: { http: (name, options) => (handlers[name] = options.handler) } }
+  }
+  return load.call(this, request, ...rest)
 }
 
 delete process.env.COSMOS_ENDPOINT

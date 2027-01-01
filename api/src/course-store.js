@@ -13,7 +13,6 @@
  * on with its in-memory copy. A lookup never fails because of this file.
  */
 
-const { CosmosClient } = require('@azure/cosmos')
 
 /** Longest a lookup will wait on Cosmos before doing without it. */
 const TIMEOUT_MS = 2000
@@ -28,7 +27,7 @@ function defaultContainer() {
   const key = process.env.COSMOS_KEY
   if (!endpoint || !key) return null
   if (!container) {
-    container = new CosmosClient({ endpoint, key })
+    container = new (require('@azure/cosmos').CosmosClient)({ endpoint, key })
       .database(process.env.COSMOS_DATABASE || 'golftrax')
       .container(process.env.COURSE_CACHE_CONTAINER || 'shares')
   }
