@@ -41,10 +41,6 @@ function decidePush(incoming, stored) {
       // Idempotent re-delete (lost-ack retry): keep the version steady.
       return { accepted: true, version: storedV, deleted: true }
     }
-    // Removing an identical copy (§11.14) must not take an unseen edit with it.
-    if (incoming.deduped && base !== storedV) {
-      return { accepted: false, version: storedV, deleted: false }
-    }
     // Delete wins over a same-or-older edit; never resurrected later (§11.2).
     if (base <= storedV) return { accepted: true, version: storedV + 1, deleted: true }
     return { accepted: false, version: storedV, deleted: false }

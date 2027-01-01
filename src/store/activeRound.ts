@@ -23,8 +23,6 @@ interface ActiveRoundState {
   roundId: string | null
   round: Round | null
   status: LoadStatus
-  /** Where a round removed as a duplicate went (PHASE2.md §11.14). */
-  movedTo: string | null
   currentIndex: number
 
   /** Load a round by id into the store and keep it in step with the database. */
@@ -51,8 +49,7 @@ export const useActiveRound = create<ActiveRoundState>((set, get) => {
     const { roundId, status, currentIndex } = get()
     if (roundId !== id) return
     if (!stored) {
-      const movedTo = (await db.rounds.get(id))?.deduped ?? null
-      if (get().roundId === id) set({ status: 'not-found', round: null, movedTo })
+      set({ status: 'not-found', round: null })
       return
     }
     const round = withPatches(stored, pendingHolePatches(id))
@@ -62,20 +59,19 @@ export const useActiveRound = create<ActiveRoundState>((set, get) => {
       status === 'loading'
         ? Math.max(0, firstUnscored)
         : Math.min(currentIndex, round.holes.length - 1)
-    set({ round, status: 'ready', movedTo: null, currentIndex: index })
+    set({ round, status: 'ready', currentIndex: index })
   }
 
   return {
     roundId: null,
     round: null,
     status: 'idle',
-    movedTo: null,
     currentIndex: 0,
 
     load: async (id) => {
       if (get().roundId !== id) {
         subscription?.unsubscribe()
-        set({ roundId: id, status: 'loading', round: null, movedTo: null, currentIndex: 0 })
+        set({ roundId: id, status: 'loading', round: null, currentIndex: 0 })
         subscription = liveQuery(() => db.rounds.get(id)).subscribe({
           // The emitted value may already be out of date, so read it afresh.
           next: () => void refresh(id),
@@ -105,7 +101,7 @@ export const useActiveRound = create<ActiveRoundState>((set, get) => {
     clear: () => {
       subscription?.unsubscribe()
       subscription = undefined
-      set({ roundId: null, round: null, status: 'idle', movedTo: null, currentIndex: 0 })
+      set({ roundId: null, round: null, status: 'idle', currentIndex: 0 })
     },
   }
 })

@@ -95,12 +95,6 @@ export interface Round {
    */
   deletedAt?: string
   /**
-   * Set on a tombstone that removed an identical copy of a round: the id of the
-   * copy that stayed (PHASE2.md §11.14). Nobody asked for this delete, so it
-   * yields to any edit or delete that gets there first. Sent to the server.
-   */
-  deduped?: string
-  /**
    * `'local'` for rounds created before/without sign-in; the `userId` once the
    * round belongs to an account. Drives the logout rule (§11.5): on logout we
    * clear rounds whose `owner` is a userId and keep `owner === 'local'`.

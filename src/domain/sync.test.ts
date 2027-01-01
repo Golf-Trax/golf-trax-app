@@ -189,35 +189,6 @@ describe('applyPull — client apply (§6.1, §11.2)', () => {
   })
 })
 
-describe('removing an identical copy (§11.14)', () => {
-  const removal = (version: number) => ({
-    version,
-    deletedAt: '2026-07-10T00:00:00.000Z',
-    deduped: 'r1',
-  })
-
-  it('is accepted only against the version the client compared', () => {
-    expect(decidePush(removal(5), { version: 5 })).toMatchObject({ accepted: true, version: 6 })
-    expect(decidePush(removal(4), { version: 5 })).toMatchObject({ accepted: false, version: 5 })
-    expect(decidePush(removal(0), { version: 1 })).toMatchObject({ accepted: false })
-  })
-
-  it('gives way to an edit made elsewhere instead of being rebased onto it', () => {
-    const local = round({ ...removal(5), id: 'r1~1', dirty: 1 })
-    const remote = toSyncPayload(round({ id: 'r1~1', version: 6, notes: 'edited elsewhere' }))
-    const { round: applied } = applyPull(local, remote, ACCOUNT)
-    expect(applied).toMatchObject({ notes: 'edited elsewhere', dirty: 0 })
-    expect(applied.deletedAt).toBeUndefined()
-    expect(applied.deduped).toBeUndefined()
-  })
-
-  it('does not bring back a restored round that is identical to what was removed', () => {
-    const local = round({ id: 'r1~1', version: 5, dirty: 1, restored: 1 })
-    const remote = toSyncPayload(round({ ...removal(6), id: 'r1~1' }))
-    expect(applyPull(local, remote, ACCOUNT).revived).toBeUndefined()
-  })
-})
-
 describe('reconcilePushAck — compare-and-clear (§11.4, §6.4)', () => {
   it('clears dirty and adopts the account when unchanged since push', () => {
     const snap = round({ version: 5 })

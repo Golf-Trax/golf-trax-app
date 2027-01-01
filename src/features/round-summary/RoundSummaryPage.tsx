@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
-import { Navigate, useNavigate, useParams } from 'react-router-dom'
+import { useNavigate, useParams } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { getCompletedRounds } from '@/db/roundsRepo'
 import { saveRoundFinal } from '@/db/unsaved'
@@ -67,10 +67,6 @@ export function RoundSummaryPage() {
         <span className="text-sm">Loading…</span>
       </div>
     )
-  }
-
-  if (!round && active.roundId === roundId && active.movedTo) {
-    return <Navigate to={`/round/${active.movedTo}/summary`} replace />
   }
 
   if (!round) {

@@ -9,7 +9,6 @@
  * fetch glue. It never throws to its callers — failures resolve to a status.
  */
 import { db } from '@/db/db'
-import { removeDuplicateRounds } from '@/db/duplicates'
 import type { Round } from '@/db/types'
 import {
   applyPull,
@@ -68,18 +67,14 @@ async function apiFetch(path: string, token: string, init?: RequestInit): Promis
  */
 export async function prepareMerge(): Promise<void> {
   await db.rounds
-    .filter((r) => r.owner === 'local' && r.status === 'complete' && !r.deduped)
+    .filter((r) => r.owner === 'local' && r.status === 'complete')
     .modify({ dirty: 1 })
 }
 
-/**
- * Push all completed dirty rounds, paging at the 100-record cap (§11.8). The
- * removal of a duplicate is only sent straight after a pull (`removals`), which
- * has had the chance to call it off.
- */
-async function pushChanges(token: string, userId: string, removals = false): Promise<void> {
+/** Push all completed dirty rounds, paging at the 100-record cap (§11.8). */
+async function pushChanges(token: string, userId: string): Promise<void> {
   const dirty = await db.rounds.where('dirty').equals(1).toArray()
-  const pushable = pushableRounds(dirty, userId).filter((r) => removals || !r.deduped)
+  const pushable = pushableRounds(dirty, userId)
   for (let i = 0; i < pushable.length; i += SYNC_PAGE_LIMIT) {
     const page = pushable.slice(i, i + SYNC_PAGE_LIMIT)
     // Snapshot the compare-and-clear keys at send time (§11.4).
@@ -137,20 +132,6 @@ async function putRevived(round: Round): Promise<boolean> {
   }
   await db.rounds.put(candidate)
   return true
-}
-
-/**
- * Whether the copy that stayed, when a duplicate of it was removed, has since
- * been deleted by someone.
- */
-async function keptCopyDeleted(id: string): Promise<boolean> {
-  const seen = new Set<string>()
-  let row = await db.rounds.get(id)
-  while (row?.deduped && !seen.has(row.id)) {
-    seen.add(row.id)
-    row = await db.rounds.get(row.deduped)
-  }
-  return !!row?.deletedAt
 }
 
 /** Clean account rounds: the ones a full resync may drop if the server lacks them. */
@@ -220,13 +201,6 @@ async function pullChanges(token: string, userId: string, resync = false): Promi
         if (changed) await db.rounds.put(round)
         if (changed && round.dirty === 1) needsPush = true
         if (revived && (await putRevived(revived))) needsPush = true
-        // Removing a duplicate assumed its twin stayed. If the golfer had
-        // deleted that one here, this one was the round they meant to keep.
-        if (!revived && r.deduped && local && !local.deletedAt && round.deletedAt) {
-          if (await keptCopyDeleted(r.deduped)) {
-            if (await putRevived({ ...asCopy(local), owner: userId })) needsPush = true
-          }
-        }
       }
       if (!data.hasMore && missing.size) {
         await db.rounds
@@ -279,26 +253,14 @@ export async function reapTombstones(nowMs = Date.now()): Promise<void> {
  * to their count, unless the golfer has chosen to discard them. Resolves to 0
  * once cleared.
  */
-export async function clearAccountRounds({
-  discardUnsynced = false,
-  userId,
-}: { discardUnsynced?: boolean; userId?: string } = {}): Promise<number> {
+export async function clearAccountRounds({ discardUnsynced = false } = {}): Promise<number> {
   return db.transaction('rw', db.rounds, db.syncState, async () => {
-    const signedIn = userId ?? (await db.syncState.get('sync'))?.userId
     const account = db.rounds.filter((r) => typeof r.owner === 'string' && r.owner !== 'local')
-    // A removed duplicate that hasn't been sent holds nothing to lose.
-    const unpushed = (r: Round) => r.dirty === 1 && !r.deduped
-    // Another account's unpushed changes can't be sent from this session, and
-    // exist nowhere else: they stay for that account, whatever is chosen here.
-    const othersUnpushed = (r: Round) => !!signedIn && r.owner !== signedIn && unpushed(r)
     if (!discardUnsynced) {
-      const unsynced = await account
-        .clone()
-        .filter((r) => unpushed(r) && !othersUnpushed(r))
-        .count()
+      const unsynced = await account.clone().filter((r) => r.dirty === 1).count()
       if (unsynced) return unsynced
     }
-    await account.filter((r) => !othersUnpushed(r)).delete()
+    await account.delete()
     await db.syncState.put({ id: 'sync', userId: null, lastPulledTs: 0 })
     return 0
   })
@@ -329,15 +291,7 @@ async function runSync(getToken: GetToken, userId: string): Promise<SyncStatus> 
   store.setStatus('syncing')
   try {
     await pushChanges(token, userId)
-    const needsPush = await pullChanges(token, userId)
-    // Just after a pull is when copies are known to match the server's.
-    await removeDuplicateRounds({ synced: true })
-    const removals = await db.rounds
-      .where('dirty')
-      .equals(1)
-      .filter((r) => !!r.deduped)
-      .count()
-    if (needsPush || removals) await pushChanges(token, userId, true)
+    if (await pullChanges(token, userId)) await pushChanges(token, userId)
     await reapTombstones()
     store.markSynced(Date.now())
     return 'synced'

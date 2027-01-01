@@ -39,7 +39,6 @@ export function asCopy(round: Round): Round {
   delete copy.serverUpdatedAt
   delete copy.refused
   delete copy.sent
-  delete copy.deduped
   return copy
 }
 
@@ -92,47 +91,6 @@ export function contentKey(r: Round): string {
 /** Whether two copies of a round hold the same play data and note. */
 export function sameContent(a: Round, b: Round): boolean {
   return sameCourse(a, b) && playKey(a) === playKey(b)
-}
-
-/** Where an id sits in its copy chain: `r`, `r~1`, `r~2`, … */
-function chainOf(id: string): { base: string; n: number } {
-  const m = /^(.*)~(\d+)$/.exec(id)
-  return m ? { base: m[1], n: Number(m[2]) } : { base: id, n: 0 }
-}
-
-/**
- * Saved copies of one round that say exactly what another copy says
- * (PHASE2.md §11.14). The earliest in the chain always stays, so two devices
- * can never each remove the copy the other one kept.
- *
- * A copy the server may hold is only listed once `synced` (straight after a
- * pull) and the one staying is on the server too, with nothing left to push.
- * Copies belonging to different owners are never compared.
- */
-export function redundantCopies(
-  rounds: Round[],
-  { synced = false } = {},
-): { drop: Round; keep: Round }[] {
-  const chains = new Map<string, Round[]>()
-  for (const r of rounds) {
-    if (r.deletedAt || r.refused || r.status !== 'complete') continue
-    const key = JSON.stringify([chainOf(r.id).base, r.owner ?? 'local'])
-    chains.set(key, [...(chains.get(key) ?? []), r])
-  }
-  const found: { drop: Round; keep: Round }[] = []
-  for (const chain of chains.values()) {
-    const kept: Round[] = []
-    for (const r of chain.sort((a, b) => chainOf(a.id).n - chainOf(b.id).n)) {
-      const keep = kept.find((k) => sameContent(k, r))
-      const held = r.version !== undefined || !!r.sent?.length
-      if (keep && (!held || (synced && keep.version !== undefined && keep.dirty !== 1))) {
-        found.push({ drop: r, keep })
-      } else {
-        kept.push(r)
-      }
-    }
-  }
-  return found
 }
 
 /**
@@ -274,13 +232,11 @@ export function mergeRound(
       // Deleted on this device: bring it back as a copy, using whichever content
       // is newer (the deleted row may hold later edits than the backup). A
       // displaced round skips the row, which is not a deleted version of it.
-      // A removed duplicate is not a deleted round: it has nothing of its own.
-      const ignore = displaced || !!local.deduped
-      const best = ignore || supersedes(candidate, local) ? candidate : local
+      const best = displaced || supersedes(candidate, local) ? candidate : local
       const notes = best.notes ?? candidate.notes ?? local.notes
       candidate = asRestoredCopy({
         ...best,
-        ...(notes === undefined || ignore ? {} : { notes }),
+        ...(notes === undefined || displaced ? {} : { notes }),
         id: local.id,
         owner: local.owner,
       })

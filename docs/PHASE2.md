@@ -157,8 +157,6 @@ Add sync bookkeeping without disturbing the existing tables:
     because **Dexie cannot index booleans**; the push query is
     `db.rounds.where('dirty').equals(1)`, so `dirty` is added to the index.
   - `deletedAt?: string` — tombstone.
-  - `deduped?: string` — on a tombstone that only removed an identical copy
-    (§11.14). Sent to the server, unlike the other fields here.
   - `owner: 'local' | string` — `'local'` for rounds created before/without
     sign-in, or the `userId` once the round belongs to an account. This is what
     makes the logout rule (§11.5) implementable: on logout we clear rounds whose
@@ -390,8 +388,6 @@ another device can add that device's note to the same round without changing
 its time. Marks stored by older versions are bare times; they are still honoured
 until the round is next pushed, and then dropped.
 
-The one delete that does not win is the removal of a duplicate (§11.14).
-
 A copy moved to the next free id (`~2`, `~3`, …) because its own was taken is
 still an edit, not a restored backup: it does not yield to the server.
 
@@ -445,10 +441,7 @@ is hard-deleted.
 
 Sign-out first pushes outstanding changes. If any cannot be pushed, nothing is
 deleted until the golfer chooses between staying signed in and discarding them.
-A push never includes another account's rounds. For the same reason sign-out
-neither counts nor deletes another account's unpushed changes (this session
-cannot send them, and they exist nowhere else): they stay on the device, visible,
-until that account signs in again.
+A push never includes another account's rounds.
 
 ### 11.6 Profile syncs by the same LWW
 
@@ -551,28 +544,3 @@ round whose identical copy is already present under another id of its chain is
 not added again. A hand-entered course whose id now names a different course is
 restored under a new id, and that backup's rounds follow it. Missing handicap or
 yardage on a hole reads as 0.
-
-### 11.14 Identical copies converge to one
-
-Keeping both versions (§11.2, §11.13) can later leave two copies saying the same
-thing: the original catches up with its copy, or a draft copy identical to a
-saved round is saved. Saved rounds in one copy chain (`r`, `r~1`, …) with the
-same owner and identical content are reduced to one. The earliest in the chain
-stays, so two devices never each remove the other's survivor.
-
-The others become tombstones carrying `deduped` (the id that stayed). Nobody
-asked for these deletes, so unlike §11.2 they give way:
-
-- The server accepts one only against the exact `version` the client compared.
-- A client sends one only straight after a pull, and drops its own unsent one
-  in favour of a newer server copy.
-- A device with a different, unpushed edit to the removed copy keeps that edit
-  as a copy. An edit made to the removed row itself revives it.
-- A device that had deleted the survivor, and still held the other copy, keeps
-  that other copy's content under a new id: the golfer deleted only one of two.
-- Restoring a backup treats such a row as absent, not as a deleted round.
-
-A copy the server may hold is removed only by the sync engine, after a pull, once
-the survivor is on the server too. A copy that never synced is also removed when
-a round is saved, after a restore, and at app start. A share link of the removed
-round moves to the survivor.

@@ -86,7 +86,7 @@ export async function clearForSignOut(
   try {
     await whenSyncIdle()
     if (!discardUnsynced && (typeof navigator === 'undefined' || navigator.onLine !== false)) await sync(getToken, userId)
-    remaining = await clearAccountRounds({ discardUnsynced, userId })
+    remaining = await clearAccountRounds({ discardUnsynced })
     return remaining
   } finally {
     // Still signed in: resume background sync.

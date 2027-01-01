@@ -100,7 +100,6 @@ function validateRound(v) {
     totalPar,
     updatedAt,
     deletedAt,
-    deduped,
   } = v
 
   if (typeof id !== 'string' || id === '') return null
@@ -151,11 +150,7 @@ function validateRound(v) {
     round.totalScore = cleanHoles.reduce((sum, h) => sum + (h.score || 0), 0)
   }
   if (Number.isFinite(totalPar)) round.totalPar = cleanHoles.reduce((sum, h) => sum + h.par, 0)
-  if (typeof deletedAt === 'string') {
-    round.deletedAt = deletedAt
-    // Marks a removed duplicate (§11.14), which other devices treat gently.
-    if (typeof deduped === 'string') round.deduped = deduped
-  }
+  if (typeof deletedAt === 'string') round.deletedAt = deletedAt
   return round
 }
 
