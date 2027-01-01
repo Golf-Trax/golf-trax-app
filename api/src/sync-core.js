@@ -55,7 +55,10 @@ function decidePush(incoming, stored) {
   return { accepted: false, version: storedV, deleted: false }
 }
 
-/** A pull cursor older than the tombstone TTL must full-resync (§11.3). */
+/**
+ * A device last up to date before the tombstone TTL must full-resync (§11.3).
+ * `sinceMs` is when it last completed a pull, NOT the pull cursor.
+ */
 function isCursorStale(sinceMs, nowMs, ttlDays = TOMBSTONE_TTL_DAYS) {
   if (!Number.isFinite(sinceMs) || sinceMs <= 0) return false
   return nowMs - sinceMs > ttlDays * MS_PER_DAY

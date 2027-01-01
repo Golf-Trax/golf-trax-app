@@ -1,12 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
-import {
-  getRound,
-  finalizeRound,
-  updateHoleInRound,
-  countCompletedRounds,
-} from '@/db/roundsRepo'
+import { getCompletedRounds, countCompletedRounds } from '@/db/roundsRepo'
 import {
   getCloudPromptPrefs,
   recordCloudPromptShown,
@@ -14,6 +9,8 @@ import {
   setPendingSignIn,
   clearPendingSignIn,
 } from '@/db/prefsRepo'
+import { saveRoundFinal } from '@/db/unsaved'
+import { useActiveRound } from '@/store/activeRound'
 import { triggerSync } from '@/sync/controller'
 import { useAuth } from '@/auth/authContext'
 import { trackEvent } from '@/analytics/gtag'
@@ -40,7 +37,10 @@ const ShareSheet = lazy(() =>
 export function RoundSummaryPage() {
   const navigate = useNavigate()
   const { roundId } = useParams<{ roundId: string }>()
-  const round = useLiveQuery(() => (roundId ? getRound(roundId) : undefined), [roundId])
+  // Same in-memory copy as the entry screen, so hole edits show instantly and
+  // the two screens can never disagree.
+  const { load, patchHole, ...active } = useActiveRound()
+  const round = active.roundId === roundId ? active.round : null
   const { isConfigured, isLoading, isAuthenticated, login } = useAuth()
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
@@ -72,11 +72,15 @@ export function RoundSummaryPage() {
   // which look identical once the round is complete.
   const [justSaved, setJustSaved] = useState(false)
   const [shareOpen, setShareOpen] = useState(false)
+  // Only the "Round saved" callout needs history, so first paint never reads it.
+  const history = useLiveQuery(() => (justSaved ? getCompletedRounds() : undefined), [justSaved])
 
-  const [loaded, setLoaded] = useState(false)
   useEffect(() => {
-    if (round !== undefined) setLoaded(true)
-  }, [round])
+    if (roundId) void load(roundId)
+  }, [roundId, load])
+
+  const loading =
+    !!roundId && (active.roundId !== roundId || active.status === 'loading')
 
   const shareable = round ? isShareable(round) : false
 
@@ -90,7 +94,7 @@ export function RoundSummaryPage() {
     if (shareable) void import('@/features/share/ShareSheet')
   }, [shareable])
 
-  if (!loaded) {
+  if (loading) {
     return (
       <div className="flex min-h-screen items-center justify-center gap-2 text-slate-500">
         <SpinnerIcon className="h-6 w-6" aria-hidden />
@@ -117,9 +121,8 @@ export function RoundSummaryPage() {
   const totals = computeTotals(round.holes)
   const isComplete = round.status === 'complete'
   // Only fully-scored rounds can be shared — the card has no room to caveat a
-  // half-played round. `[round]` is the history list; a full history would only
-  // sharpen the badge wording, and loading it here would block first paint.
-  const highlight = shareable ? shareHighlight(round, [round]) : null
+  // half-played round. No badge is shown until history has loaded.
+  const highlight = shareable && history ? shareHighlight(round, history) : null
   const vsParLabel =
     totals.vsPar === 0 ? 'E' : totals.vsPar > 0 ? `+${totals.vsPar}` : `${totals.vsPar}`
   const playedDate = new Intl.DateTimeFormat(undefined, {
@@ -134,7 +137,7 @@ export function RoundSummaryPage() {
     setSaving(true)
     setSaveError(null)
     try {
-      await finalizeRound(round.id)
+      await saveRoundFinal(round.id)
     } catch (err) {
       // Without this the button stays disabled behind a spinner forever, with
       // no indication anything went wrong.
@@ -346,6 +349,16 @@ export function RoundSummaryPage() {
         </p>
       </div>
 
+      {round.refused && (
+        <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+          <p className="font-semibold">This round isn’t synced</p>
+          <p className="mt-1">
+            The server wouldn’t accept it, so it is only saved on this device. Editing it makes
+            GolfTrax try again, and a backup from Settings keeps a copy.
+          </p>
+        </div>
+      )}
+
       {!totals.isComplete && !isComplete && (
         <p className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
           Some holes don’t have a score yet. You can still save — stats use only the holes you’ve
@@ -402,7 +415,11 @@ export function RoundSummaryPage() {
         </section>
 
         <section aria-label="Notes">
-          <NotesField roundId={round.id} initialNotes={round.notes ?? ''} />
+          <NotesField
+            key={round.id}
+            roundId={round.id}
+            initialNotes={round.notes ?? ''}
+          />
         </section>
       </div>
 
@@ -477,7 +494,7 @@ export function RoundSummaryPage() {
         <HoleEditSheet
           hole={round.holes[editIndex]}
           index={editIndex}
-          onChange={(patch) => void updateHoleInRound(round.id, editIndex, patch)}
+          onChange={(patch) => patchHole(editIndex, patch)}
           onClose={() => setEditIndex(null)}
         />
       )}

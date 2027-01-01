@@ -11,7 +11,10 @@ import { useState } from 'react'
 import { useAuth } from '@/auth/authContext'
 import { useOnlineStatus } from '@/hooks/useOnlineStatus'
 import { useSyncStore, type SyncStatus } from '@/sync/syncStore'
-import { clearAccountRounds } from '@/sync/syncClient'
+import { signOutDevice } from '@/sync/controller'
+import { useLiveQuery } from 'dexie-react-hooks'
+import { db } from '@/db/db'
+import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { SpinnerIcon } from '@/components/icons'
 
 const STATUS_TEXT: Record<SyncStatus, string> = {
@@ -39,10 +42,29 @@ function StatusLine() {
   )
 }
 
+/** "All changes synced" above must not hide the rounds the server refused. */
+function RefusedLine() {
+  const count = useLiveQuery(() =>
+    db.rounds.filter((r) => r.refused === 1 && !r.deletedAt).count(),
+  )
+  if (!count) return null
+  return (
+    <p className="mt-2 text-sm font-semibold text-amber-800">
+      {count === 1 ? '1 round isn’t' : `${count} rounds aren’t`} synced: the server wouldn’t accept{' '}
+      {count === 1 ? 'it' : 'them'}. Look for “Not synced” under Rounds.
+    </p>
+  )
+}
+
 export function AccountSection() {
-  const { isConfigured, isLoading, isAuthenticated, email, login, logout } = useAuth()
+  const { isConfigured, isLoading, isAuthenticated, userId, email, login, logout, getToken } =
+    useAuth()
   const [signInError, setSignInError] = useState<string>()
   const online = useOnlineStatus()
+  const [signingOut, setSigningOut] = useState(false)
+  /** Rounds whose changes would be lost by signing out, awaiting a choice. */
+  const [unsynced, setUnsynced] = useState(0)
+  const [failed, setFailed] = useState(false)
 
   // Local-only build: no account surface at all.
   if (!isConfigured) return null
@@ -71,9 +93,17 @@ export function AccountSection() {
   // Sign-out clears this device's account-owned rounds before redirecting, so a
   // shared device never leaks one account's synced data into the next session
   // (§11.5). Local-only rounds are kept; account rounds re-pull on next sign-in.
-  async function handleSignOut() {
-    await clearAccountRounds()
-    logout()
+  // Changes that cannot be pushed first are only discarded if the golfer says so.
+  async function handleSignOut(discardUnsynced = false) {
+    if (!userId) return
+    setUnsynced(0)
+    setFailed(false)
+    setSigningOut(true)
+    const outcome = await signOutDevice(getToken, userId, { discardUnsynced })
+    if (outcome.status === 'unsynced') setUnsynced(outcome.rounds)
+    else if (outcome.status === 'failed') setFailed(true)
+    else logout()
+    setSigningOut(false)
   }
 
   return (
@@ -99,14 +129,33 @@ export function AccountSection() {
           </p>
           <div className="mt-3">
             <StatusLine />
+            <RefusedLine />
           </div>
           <button
             type="button"
-            onClick={handleSignOut}
+            onClick={() => void handleSignOut()}
+            disabled={signingOut}
             className="mt-4 flex min-h-[48px] w-full items-center justify-center rounded-xl border border-slate-300 bg-white px-4 py-3 font-semibold text-slate-700 active:bg-slate-50"
           >
-            Sign out
+            {signingOut ? 'Signing out…' : 'Sign out'}
           </button>
+          {failed && (
+            <p className="mt-2 text-sm text-red-600" role="alert">
+              Sign-out failed, so you’re still signed in and your rounds are still on this device.
+              Try again.
+            </p>
+          )}
+          {unsynced > 0 && (
+            <ConfirmDialog
+              title="Changes not synced yet"
+              message={`${unsynced} ${unsynced === 1 ? 'round has' : 'rounds have'} changes that exist only on this device. Signing out deletes them for good. Stay signed in to sync them later, or to export a backup first.`}
+              confirmLabel="Delete and sign out"
+              cancelLabel="Stay signed in"
+              destructive
+              onConfirm={() => void handleSignOut(true)}
+              onCancel={() => setUnsynced(0)}
+            />
+          )}
         </>
       ) : (
         <>

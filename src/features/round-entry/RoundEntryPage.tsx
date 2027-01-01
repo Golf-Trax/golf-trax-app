@@ -14,13 +14,16 @@ import { ROUND_LENGTH_LABEL, computeTotals } from '@/domain/round'
 export function RoundEntryPage() {
   const navigate = useNavigate()
   const { roundId } = useParams<{ roundId: string }>()
-  const { round, status, currentIndex, load, setCurrentIndex, patchHole } = useActiveRound()
+  const { roundId: loadedId, round, status, currentIndex, load, setCurrentIndex, patchHole } =
+    useActiveRound()
 
   useEffect(() => {
     if (roundId) void load(roundId)
   }, [roundId, load])
 
-  if (status === 'loading' || status === 'idle') {
+  // Until `load` has switched over, the store may still hold another round; never
+  // show it, or a tap would score the wrong one.
+  if (loadedId !== roundId || status === 'loading') {
     return (
       <div className="flex min-h-screen items-center justify-center gap-2 text-slate-500">
         <SpinnerIcon className="h-6 w-6" aria-hidden />

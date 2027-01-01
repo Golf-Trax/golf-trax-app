@@ -33,7 +33,7 @@ app.http('share-create', {
 
     // Rate limit AFTER validation so malformed requests are cheap to reject and
     // don't consume a legitimate user's quota.
-    const ip = clientIp(request)
+    const ip = clientIp(request, context)
     const { allowed } = await consumeRateLimit(ip, context)
     if (!allowed) {
       return json(429, { error: 'Too many shares from this network. Try again later.' })

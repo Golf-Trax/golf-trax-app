@@ -6,6 +6,7 @@ import {
   pushableRounds,
   reconcilePushAck,
   toSyncPayload,
+  reconcilePushReject,
   tombstoneTtlSeconds,
   versionOf,
   TOMBSTONE_TTL_DAYS,
@@ -118,6 +119,43 @@ describe('applyPull — client apply (§6.1, §11.2)', () => {
     expect(applied.notes).toBe('other device')
     expect(applied.version).toBe(6)
     expect(applied.dirty).toBe(0)
+  })
+
+  it('keeps a losing unpushed edit as a copy under a new id', () => {
+    const local = round({ version: 5, dirty: 1, notes: 'my local edit' })
+    const remote = toSyncPayload(round({ version: 6, notes: 'other device' }))
+    const { revived } = applyPull(local, remote, ACCOUNT)
+    expect(revived?.id).toBe(`${local.id}~1`)
+    expect(revived?.notes).toBe('my local edit')
+    expect(revived?.version).toBeUndefined()
+    expect(revived?.dirty).toBe(1)
+  })
+
+  it('makes no copy when the unpushed edit matches the remote round', () => {
+    const local = round({ version: 5, dirty: 1 })
+    const remote = toSyncPayload(round({ version: 6 }))
+    expect(applyPull(local, remote, ACCOUNT).revived).toBeUndefined()
+  })
+
+  it('rebases onto our own write when its reply was lost', () => {
+    const local = round({
+      version: 5,
+      dirty: 1,
+      notes: 'newer',
+      updatedAt: '2026-07-02T00:00:00.000Z',
+      sent: ['2026-07-01T00:00:00.000Z'],
+    })
+    const remote = toSyncPayload(round({ version: 6, updatedAt: '2026-07-01T00:00:00.000Z' }))
+    const result = applyPull(local, remote, ACCOUNT)
+    expect(result.round).toMatchObject({ notes: 'newer', version: 6, dirty: 1 })
+    expect(result.revived).toBeUndefined()
+  })
+
+  it('keeps an unpushed delete over a concurrent edit (§11.2)', () => {
+    const local = round({ version: 5, dirty: 1, deletedAt: '2026-07-10T00:00:00.000Z' })
+    const remote = toSyncPayload(round({ version: 6, notes: 'edited elsewhere' }))
+    const { round: applied } = applyPull(local, remote, ACCOUNT)
+    expect(applied).toMatchObject({ deletedAt: local.deletedAt, version: 6, dirty: 1 })
   })
 
   it('a pulled delete propagates to the second device (§11.12)', () => {
@@ -267,5 +305,73 @@ describe('tombstoneTtlSeconds', () => {
   it('shrinks for an older tombstone and never drops below 1', () => {
     const old = tombstoneTtlSeconds('2026-01-01T00:00:00.000Z', now) // >90d ago
     expect(old).toBe(1)
+  })
+})
+
+describe('applyPull when the server recreated a round after its tombstone expired', () => {
+  const remote = round({
+    version: 1,
+    notes: 'recreated',
+    serverUpdatedAt: '2027-01-01T00:00:00.000Z',
+  }) as SyncRound
+  const seen = { owner: ACCOUNT, serverUpdatedAt: '2026-07-01T00:00:00.000Z' }
+
+  it.each([1, 5])('takes it over a clean copy at version %i', (version) => {
+    const local = round({ ...seen, version, dirty: 0, notes: 'old' })
+    expect(applyPull(local, remote, ACCOUNT).round.notes).toBe('recreated')
+  })
+
+  it('takes it over a synced tombstone', () => {
+    const local = round({ ...seen, version: 2, dirty: 0, deletedAt: seen.serverUpdatedAt })
+    expect(applyPull(local, remote, ACCOUNT).round.deletedAt).toBeUndefined()
+  })
+
+  it('does not leave an edit stuck on the old version, and keeps both', () => {
+    const local = round({ ...seen, version: 5, dirty: 1, notes: 'mine' })
+    const result = applyPull(local, remote, ACCOUNT)
+    expect(result.round.notes).toBe('recreated')
+    expect(result.revived?.notes).toBe('mine')
+  })
+
+  it('still ignores a copy the server wrote earlier than the local one', () => {
+    const local = round({ owner: ACCOUNT, version: 5, serverUpdatedAt: '2027-02-01T00:00:00.000Z' })
+    expect(applyPull(local, remote, ACCOUNT).changed).toBe(false)
+  })
+})
+
+describe('a restored copy meeting another round under its copy id', () => {
+  const remote = {
+    ...round({ notes: 'theirs', updatedAt: '2026-07-20T00:00:00.000Z', version: 1 }),
+    id: 'r1~1',
+  } as SyncRound
+  const local = (over: Partial<Round>): Round => ({
+    ...round({ owner: ACCOUNT, notes: 'mine', restored: 1, dirty: 1, ...over }),
+    id: 'r1~1',
+  })
+
+  it('keeps both when the local copy has no server history', () => {
+    const result = applyPull(local({ version: undefined }), remote, ACCOUNT)
+    expect(result.revived).toMatchObject({ id: 'r1~2', notes: 'mine' })
+  })
+
+  it('still yields a restored copy that was built on a server version', () => {
+    const result = applyPull(local({ version: 1 }), { ...remote, version: 2 }, ACCOUNT)
+    expect(result.revived).toBeUndefined()
+    expect(result.round.notes).toBe('theirs')
+  })
+})
+
+describe('a refused round (client only)', () => {
+  const local = { ...({} as Round), id: 'r', updatedAt: 't1', dirty: 1 as const, owner: 'u' }
+
+  it('is marked on refusal and unmarked on acceptance', () => {
+    const refused = reconcilePushReject(local, local, 'u')!
+    expect(refused).toMatchObject({ refused: 1, owner: 'u', dirty: 0 })
+    const ack = { id: 'r', accepted: true, version: 1 }
+    expect(reconcilePushAck(refused, refused, ack, 'u')).not.toHaveProperty('refused')
+  })
+
+  it('never sends the mark to the server', () => {
+    expect(toSyncPayload({ ...local, refused: 1 })).not.toHaveProperty('refused')
   })
 })

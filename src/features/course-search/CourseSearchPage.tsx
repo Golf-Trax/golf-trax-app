@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { useCourseSearch } from './useCourseSearch'
+import { MIN_QUERY_LENGTH } from './searchTiming'
 import { useGeolocation } from './useGeolocation'
 import { SearchBar } from './SearchBar'
 import { CourseCard } from './CourseCard'
@@ -133,8 +134,18 @@ export function CourseSearchPage() {
 
       <div className="mt-4 space-y-3">
         {status === 'error' && error && <ApiErrorMessage error={error} onRetry={retry} />}
+        {status === 'error' && error?.kind === 'daily-limit' && (
+          <button
+            type="button"
+            onClick={() => navigate('/new/manual', { state: { clubName: query.trim() } })}
+            className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-fairway-700 px-4 py-2.5 font-semibold text-white active:bg-fairway-800"
+          >
+            <PlusIcon className="h-5 w-5" aria-hidden />
+            Add this course manually
+          </button>
+        )}
 
-        {status === 'idle' && query.trim().length < 2 && (
+        {status === 'idle' && query.trim().length < MIN_QUERY_LENGTH && (
           <>
             <NearYou geo={geo} onSelect={handleSelect} />
             <RecentlyPlayed onSelect={handleSelect} />

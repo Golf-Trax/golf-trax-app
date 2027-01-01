@@ -14,12 +14,15 @@ import {
   applyPull,
   pushableRounds,
   reconcilePushAck,
+  reconcilePushReject,
+  sentMark,
   toSyncPayload,
   SYNC_PAGE_LIMIT,
   TOMBSTONE_TTL_DAYS,
   type PushAck,
   type SyncRound,
 } from '@/domain/sync'
+import { asCopy, sameContent } from '@/domain/restore'
 import { getSyncState } from './syncState'
 import { useSyncStore, type SyncStatus } from './syncStore'
 
@@ -34,11 +37,16 @@ interface PullResponse {
   maxId?: string
   hasMore?: boolean
   resync?: boolean
+  serverNow?: number
 }
+
+/** A hung request must not hold up sync (or sign-out) for ever. */
+const REQUEST_TIMEOUT_MS = 20_000
 
 async function apiFetch(path: string, token: string, init?: RequestInit): Promise<Response> {
   return fetch(`/api/${path}`, {
     ...init,
+    signal: AbortSignal.timeout?.(REQUEST_TIMEOUT_MS),
     headers: {
       ...(init?.headers ?? {}),
       // Azure Static Web Apps reserves and overwrites the `Authorization`
@@ -59,20 +67,36 @@ async function apiFetch(path: string, token: string, init?: RequestInit): Promis
  */
 export async function prepareMerge(): Promise<void> {
   await db.rounds
-    .filter((r) => r.owner === 'local' && r.status === 'complete')
+    .filter((r) => (r.owner === 'local' || r.refused === 1) && r.status === 'complete')
     .modify({ dirty: 1 })
 }
 
 /** Push all completed dirty rounds, paging at the 100-record cap (§11.8). */
 async function pushChanges(token: string, userId: string): Promise<void> {
   const dirty = await db.rounds.where('dirty').equals(1).toArray()
-  const pushable = pushableRounds(dirty)
+  const pushable = pushableRounds(dirty, userId)
   for (let i = 0; i < pushable.length; i += SYNC_PAGE_LIMIT) {
     const page = pushable.slice(i, i + SYNC_PAGE_LIMIT)
     // Snapshot the compare-and-clear keys at send time (§11.4).
     const snapshots = new Map(
       page.map((r) => [r.id, { updatedAt: r.updatedAt, deletedAt: r.deletedAt }]),
     )
+    const marks = new Map(page.map((r) => [r.id, sentMark(r)]))
+    // Record what is about to be sent, in case the reply never arrives. The
+    // server may hold it from here on, so it is this account's round now.
+    await db.rounds
+      .where('id')
+      .anyOf(page.map((r) => r.id))
+      .modify((r) => {
+        // Retries of one edit take one slot, so they can't push out an earlier
+        // copy that did arrive.
+        // Bare times from an older version can't be told apart from another
+        // device's copy, so they go: at worst that keeps one copy too many.
+        const mark = marks.get(r.id)!
+        const earlier = (r.sent ?? []).filter((s) => s !== mark && s.includes('\n'))
+        r.sent = [...earlier, mark].slice(-10)
+        if (!r.owner || r.owner === 'local') r.owner = userId
+      })
     const res = await apiFetch('sync/push', token, {
       method: 'POST',
       body: JSON.stringify({ rounds: page.map(toSyncPayload) }),
@@ -84,24 +108,49 @@ async function pushChanges(token: string, userId: string): Promise<void> {
       for (const ack of results) {
         const current = (await db.rounds.get(ack.id)) ?? null
         if (!current) continue
-        if (ack.invalid) {
-          // Server rejected as structurally invalid — quarantine locally so we
-          // stop re-pushing it every cycle, but keep it visible/exportable.
-          await db.rounds.update(ack.id, { dirty: 0 })
-          continue
-        }
         const snap = snapshots.get(ack.id)
         if (!snap) continue
-        const next = reconcilePushAck(snap, current, ack, userId)
+        // Server rejected as structurally invalid — quarantine locally so we
+        // stop re-pushing it every cycle, but keep it visible/exportable.
+        const next = ack.invalid
+          ? reconcilePushReject(snap, current, userId)
+          : reconcilePushAck(snap, current, ack, userId)
         if (next) await db.rounds.put(next)
       }
     })
   }
 }
 
-/** Pull remote changes since the cursor and apply LWW, paging until drained. */
-async function pullChanges(token: string, userId: string): Promise<void> {
+/** Store a revived copy under the first id in its chain that isn't deleted. */
+async function putRevived(round: Round): Promise<boolean> {
+  let candidate = round
+  for (;;) {
+    const existing = await db.rounds.get(candidate.id)
+    if (!existing) break
+    if (!existing.deletedAt && sameContent(existing, candidate)) return false // already here
+    candidate = asCopy(candidate)
+  }
+  await db.rounds.put(candidate)
+  return true
+}
+
+/** Clean account rounds: the ones a full resync may drop if the server lacks them. */
+function isSynced(r: Round, userId: string): boolean {
+  return r.owner === userId && r.dirty !== 1 && r.refused !== 1 && r.version !== undefined
+}
+
+/**
+ * Pull remote changes since the cursor and apply LWW, paging until drained.
+ * Resolves true if it left rounds that still need pushing.
+ *
+ * A device too stale to trust a delta (§11.3) re-reads everything, and only once
+ * that has finished drops the synced rounds the server no longer has. Unpushed
+ * edits are never dropped, and a run that fails part-way drops nothing.
+ */
+async function pullChanges(token: string, userId: string, resync = false): Promise<boolean> {
+  let needsPush = false
   const start = await getSyncState()
+  const same = start.userId === userId
   // Keyset pagination over the server's total `(serverTs, id)` order. `sinceTs`
   // seeds from the persisted cursor (server-owned `serverTs`, epoch ms); the
   // empty `sinceId` on the first page makes the predicate re-see the whole
@@ -110,26 +159,35 @@ async function pullChanges(token: string, userId: string): Promise<void> {
   // that OFFSET paging suffers when rows share a timestamp. The persisted cursor
   // stays a single `lastPulledTs`; on crash the run restarts at it with an empty
   // sinceId and re-scans that timestamp (idempotent apply, §11.4).
-  let sinceTs = start.userId === userId ? start.lastPulledTs : 0
+  let sinceTs = same && !resync ? start.lastPulledTs : 0
   let sinceId = ''
+  // How fresh this device is. State saved before `syncedAt` existed only has the
+  // cursor, which is never later than the real sync time.
+  const syncedAt = same && !resync ? (start.syncedAt ?? start.lastPulledTs) : 0
+  const missing = new Set(
+    resync
+      ? (await db.rounds.filter((r) => isSynced(r, userId)).primaryKeys()).map(String)
+      : [],
+  )
+  let startedAt: number | undefined
+  // The cursor as this run last saw it. A restore rewinds it, possibly while a
+  // page is in flight, and that must survive the rest of the run.
+  let stored = same ? start.lastPulledTs : 0
+  let rewound = false
   for (;;) {
     const res = await apiFetch(
-      `sync/pull?since=${sinceTs}&sinceId=${encodeURIComponent(sinceId)}&limit=${SYNC_PAGE_LIMIT}`,
+      `sync/pull?since=${sinceTs}&sinceId=${encodeURIComponent(sinceId)}&limit=${SYNC_PAGE_LIMIT}&syncedAt=${syncedAt}`,
       token,
     )
     if (!res.ok) throw new Error(`pull failed: ${res.status}`)
     const data = (await res.json()) as PullResponse
 
     if (data.resync) {
-      // Cursor older than the tombstone TTL (§11.3): drop this account's synced
-      // rounds and restart from 0. Local-only rounds are preserved.
-      await db.transaction('rw', db.rounds, db.syncState, async () => {
-        await db.rounds.filter((r) => r.owner === userId).delete()
-        await db.syncState.put({ id: 'sync', userId, lastPulledTs: 0 })
-      })
-      return pullChanges(token, userId) // restart the run from the reset cursor
+      if (resync) throw new Error('pull failed: resync repeated')
+      return pullChanges(token, userId, true)
     }
 
+    startedAt ??= data.serverNow ?? Date.now()
     const remote = data.rounds ?? []
     const maxTs = data.maxTs ?? sinceTs
     // Apply changes AND advance the cursor in one transaction so a crash can
@@ -137,16 +195,33 @@ async function pullChanges(token: string, userId: string): Promise<void> {
     // moves forward (monotonic) even if a concurrent write already advanced it.
     await db.transaction('rw', db.rounds, db.syncState, async () => {
       for (const r of remote) {
+        missing.delete(r.id)
         const local = (await db.rounds.get(r.id)) ?? null
-        const { round, changed } = applyPull(local, r, userId)
-        if (changed) await db.rounds.put(round as Round)
+        const { round, changed, revived } = applyPull(local, r, userId)
+        if (changed) await db.rounds.put(round)
+        if (changed && round.dirty === 1) needsPush = true
+        if (revived && (await putRevived(revived))) needsPush = true
+      }
+      if (!data.hasMore && missing.size) {
+        await db.rounds
+          .where('id')
+          .anyOf([...missing])
+          .filter((r) => isSynced(r, userId))
+          .delete()
       }
       const current = await db.syncState.get('sync')
-      const next = Math.max(current?.lastPulledTs ?? 0, maxTs)
-      await db.syncState.put({ id: 'sync', userId, lastPulledTs: next })
+      const cursor = current?.userId === userId ? current : undefined
+      rewound ||= cursor !== undefined && cursor.lastPulledTs < stored
+      stored = rewound ? (cursor?.lastPulledTs ?? 0) : Math.max(cursor?.lastPulledTs ?? 0, maxTs)
+      await db.syncState.put({
+        id: 'sync',
+        userId,
+        lastPulledTs: stored,
+        syncedAt: data.hasMore ? cursor?.syncedAt : startedAt,
+      })
     })
 
-    if (!data.hasMore) return
+    if (!data.hasMore) return needsPush
     sinceTs = maxTs
     sinceId = data.maxId ?? ''
   }
@@ -171,13 +246,26 @@ export async function reapTombstones(nowMs = Date.now()): Promise<void> {
  * Logout data rule (PHASE2.md §11.5). Clear every account-owned round (owner is
  * a userId) and reset the cursor; keep `owner === 'local'` rounds. This is what
  * makes sign-out safe on a shared device — one account's synced rounds never
- * linger into another's session — and is safe because those rounds live on the
- * server and re-pull on next sign-in.
+ * linger into another's session.
+ *
+ * Synced rounds live on the server and re-pull on next sign-in. Unpushed changes
+ * exist nowhere else, so while there are any this deletes nothing and resolves
+ * to their count, unless the golfer has chosen to discard them. Resolves to 0
+ * once cleared.
  */
-export async function clearAccountRounds(): Promise<void> {
-  await db.transaction('rw', db.rounds, db.syncState, async () => {
-    await db.rounds.filter((r) => typeof r.owner === 'string' && r.owner !== 'local').delete()
+export async function clearAccountRounds({ discardUnsynced = false } = {}): Promise<number> {
+  return db.transaction('rw', db.rounds, db.syncState, async () => {
+    const account = db.rounds.filter((r) => typeof r.owner === 'string' && r.owner !== 'local')
+    if (!discardUnsynced) {
+      const unsynced = await account
+        .clone()
+        .filter((r) => r.dirty === 1 || (r.refused === 1 && !r.deletedAt))
+        .count()
+      if (unsynced) return unsynced
+    }
+    await account.delete()
     await db.syncState.put({ id: 'sync', userId: null, lastPulledTs: 0 })
+    return 0
   })
 }
 
@@ -206,7 +294,7 @@ async function runSync(getToken: GetToken, userId: string): Promise<SyncStatus> 
   store.setStatus('syncing')
   try {
     await pushChanges(token, userId)
-    await pullChanges(token, userId)
+    if (await pullChanges(token, userId)) await pushChanges(token, userId)
     await reapTombstones()
     store.markSynced(Date.now())
     return 'synced'
@@ -214,6 +302,11 @@ async function runSync(getToken: GetToken, userId: string): Promise<SyncStatus> 
     store.setStatus('error')
     return 'error'
   }
+}
+
+/** Resolves once no round-trip is in flight. */
+export async function whenSyncIdle(): Promise<void> {
+  await inFlight
 }
 
 /**

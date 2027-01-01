@@ -1,22 +1,31 @@
 /**
- * Zustand store for the round currently being entered. Holds the round in
- * memory for snappy input and auto-saves every mutation to IndexedDB so a
- * closed/refreshed app can resume the draft with no data loss.
+ * Zustand store for the round currently open in the entry or summary screen.
+ *
+ * The copy held here is for snappy input only; IndexedDB stays the source of
+ * truth. The store never writes the whole round back. Each edit is a patch to
+ * individual holes, applied to whatever the row holds now, and the copy in
+ * memory is always "the stored row, plus the patches still being written". So
+ * changes made elsewhere (save, notes, restore, sync, another tab) are picked
+ * up, never overwritten.
  */
+import { liveQuery, type Subscription } from 'dexie'
 import { create } from 'zustand'
 import { db } from '@/db/db'
 import { getRound } from '@/db/roundsRepo'
-import { deriveGir, computeTotals } from '@/domain/round'
+import { pendingHolePatches, saveHolePatch } from '@/db/unsaved'
+import { applyHolePatches, computeTotals, type HolePatch } from '@/domain/round'
 import type { HoleEntry, Round } from '@/db/types'
 
 type LoadStatus = 'idle' | 'loading' | 'ready' | 'not-found'
 
 interface ActiveRoundState {
+  /** The round the store is following, set as soon as `load` is called. */
+  roundId: string | null
   round: Round | null
   status: LoadStatus
   currentIndex: number
 
-  /** Load a round by id into the store (no-op if already loaded). */
+  /** Load a round by id into the store and keep it in step with the database. */
   load: (id: string) => Promise<void>
   setCurrentIndex: (index: number) => void
   /** Merge a patch into the hole at `index`, re-derive GIR, and auto-save. */
@@ -24,64 +33,75 @@ interface ActiveRoundState {
   clear: () => void
 }
 
-/** Recompute derived fields and persist (fire-and-forget; Dexie serializes writes). */
-function persist(round: Round): Round {
-  const totals = computeTotals(round.holes)
-  const next: Round = {
-    ...round,
-    totalScore: totals.totalScore,
-    totalPar: totals.totalPar,
-    updatedAt: new Date().toISOString(),
-    // Mark dirty on every write (§5.2); drafts are filtered out of the push by
-    // status (§11.11), so a dirty draft is never actually synced.
-    dirty: 1,
-  }
-  void db.rounds.put(next)
-  return next
+let subscription: Subscription | undefined
+
+function withPatches(round: Round, patches: HolePatch[]): Round {
+  if (patches.length === 0) return round
+  const holes = applyHolePatches(round.holes, patches)
+  const totals = computeTotals(holes)
+  return { ...round, holes, totalScore: totals.totalScore, totalPar: totals.totalPar }
 }
 
-export const useActiveRound = create<ActiveRoundState>((set, get) => ({
-  round: null,
-  status: 'idle',
-  currentIndex: 0,
-
-  load: async (id) => {
-    const current = get().round
-    if (current?.id === id && get().status === 'ready') return
-    set({ status: 'loading', round: null, currentIndex: 0 })
-    const round = await getRound(id)
-    if (!round) {
+export const useActiveRound = create<ActiveRoundState>((set, get) => {
+  /** Re-read the row. The read is queued behind every write already issued. */
+  async function refresh(id: string): Promise<void> {
+    const stored = await getRound(id)
+    const { roundId, status, currentIndex } = get()
+    if (roundId !== id) return
+    if (!stored) {
       set({ status: 'not-found', round: null })
       return
     }
-    // Resume at the first hole without a score, else the first hole.
+    const round = withPatches(stored, pendingHolePatches(id))
+    // On first load, resume at the first hole without a score, else the first.
     const firstUnscored = round.holes.findIndex((h) => h.score === undefined)
-    set({
-      round,
-      status: 'ready',
-      currentIndex: firstUnscored === -1 ? 0 : firstUnscored,
-    })
-  },
+    const index =
+      status === 'loading'
+        ? Math.max(0, firstUnscored)
+        : Math.min(currentIndex, round.holes.length - 1)
+    set({ round, status: 'ready', currentIndex: index })
+  }
 
-  setCurrentIndex: (index) => {
-    const round = get().round
-    if (!round) return
-    const clamped = Math.max(0, Math.min(index, round.holes.length - 1))
-    set({ currentIndex: clamped })
-  },
+  return {
+    roundId: null,
+    round: null,
+    status: 'idle',
+    currentIndex: 0,
 
-  patchHole: (index, patch) => {
-    const round = get().round
-    if (!round) return
-    const holes = round.holes.map((h, i) => {
-      if (i !== index) return h
-      const merged: HoleEntry = { ...h, ...patch }
-      // GIR is always kept consistent with score+putts.
-      merged.gir = deriveGir(merged.par, merged.score, merged.putts)
-      return merged
-    })
-    set({ round: persist({ ...round, holes }) })
-  },
+    load: async (id) => {
+      if (get().roundId !== id) {
+        subscription?.unsubscribe()
+        set({ roundId: id, status: 'loading', round: null, currentIndex: 0 })
+        subscription = liveQuery(() => db.rounds.get(id)).subscribe({
+          // The emitted value may already be out of date, so read it afresh.
+          next: () => void refresh(id),
+          error: (err) => console.error('Failed to watch the round', err),
+        })
+      }
+      await refresh(id)
+    },
 
-  clear: () => set({ round: null, status: 'idle', currentIndex: 0 }),
-}))
+    setCurrentIndex: (index) => {
+      const round = get().round
+      if (!round) return
+      const clamped = Math.max(0, Math.min(index, round.holes.length - 1))
+      set({ currentIndex: clamped })
+    },
+
+    patchHole: (index, patch) => {
+      const round = get().round
+      if (!round) return
+      const change = { index, patch }
+      const keys = Object.keys(patch) as (keyof HoleEntry)[]
+      const before = Object.fromEntries(keys.map((k) => [k, round.holes[index]?.[k]]))
+      set({ round: withPatches(round, [change]) })
+      saveHolePatch(round.id, change, before)
+    },
+
+    clear: () => {
+      subscription?.unsubscribe()
+      subscription = undefined
+      set({ roundId: null, round: null, status: 'idle', currentIndex: 0 })
+    },
+  }
+})

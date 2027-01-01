@@ -81,3 +81,32 @@ test('clientIp returns null when no forwarding header is present', () => {
   // The caller treats this as "unmetered" rather than blocking every request.
   assert.equal(clientIp(req(INTERNAL)), null)
 })
+
+test('a single forwarded hop is not trusted as a caller identity, and is logged once', () => {
+  // A fresh copy: earlier tests have already used up this process's one warning.
+  delete require.cache[require.resolve('../src/share-request')]
+  const { proxyClientIp } = require('../src/share-request')
+  const warnings = []
+  const context = { warn: (message) => warnings.push(message) }
+  const one = (ip) => proxyClientIp(req(INTERNAL, { 'x-forwarded-for': ip }), context)
+  // null = not counted per caller; only the global budget applies. Never a
+  // shared bucket, which would lock real golfers out together.
+  assert.equal(one('6.6.6.6'), null)
+  assert.equal(one('7.7.7.7'), null)
+  assert.equal(warnings.length, 1)
+  assert.match(warnings[0], /x-forwarded-for/)
+  assert.ok(!warnings[0].includes('6.6.6.6'))
+
+  // The observed two-hop chain is expected and quiet.
+  assert.equal(
+    proxyClientIp(req(INTERNAL, { 'x-forwarded-for': '1.2.3.4:5, 9.9.9.9:6' }), context),
+    '1.2.3.4',
+  )
+  assert.equal(warnings.length, 1)
+
+  // Extra hops are also unexpected, and logged once of their own.
+  const long = { 'x-forwarded-for': '6.6.6.6, 1.2.3.4:5, 9.9.9.9:6' }
+  assert.equal(proxyClientIp(req(INTERNAL, long), context), '1.2.3.4')
+  proxyClientIp(req(INTERNAL, long), context)
+  assert.equal(warnings.length, 2)
+})

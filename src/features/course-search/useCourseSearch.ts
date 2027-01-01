@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { searchCourses, ApiError } from '@/api/golfCourseApi'
 import { cacheCourses } from '@/db/coursesRepo'
 import type { ApiCourse } from '@/api/types'
+import { scheduleSearch, MIN_QUERY_LENGTH } from './searchTiming'
 
 export type SearchStatus = 'idle' | 'loading' | 'success' | 'error'
 
@@ -14,9 +15,6 @@ interface CourseSearchState {
   /** Re-run the current query (e.g. a "retry" button after a network error). */
   retry: () => void
 }
-
-const DEBOUNCE_MS = 350
-const MIN_QUERY_LENGTH = 2
 
 /**
  * Debounced course search. Cancels in-flight requests when the query changes,
@@ -53,7 +51,7 @@ export function useCourseSearch(): CourseSearchState {
     setStatus('loading')
     setError(null)
 
-    const timer = setTimeout(async () => {
+    const cancel = scheduleSearch(trimmed, async () => {
       try {
         const courses = await searchCourses(trimmed, controller.signal)
         if (controller.signal.aborted) return
@@ -71,10 +69,10 @@ export function useCourseSearch(): CourseSearchState {
             : new ApiError('unknown', 'Something went wrong while searching.'),
         )
       }
-    }, DEBOUNCE_MS)
+    })
 
     return () => {
-      clearTimeout(timer)
+      cancel?.()
       controller.abort()
     }
   }, [query, retryTick])
