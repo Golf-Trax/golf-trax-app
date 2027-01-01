@@ -27,7 +27,10 @@ Settings > Account & sync. We have no passwords: the app emails a code to the ad
 You may also use any address of your own. This is our own account system, with no third-party or social login (4.8).
 
 ACCOUNT DELETION (5.1.1(v))
-Settings > Account & sync > Delete account. It deletes the sign-in, profile and every synced round at once. You may delete the review account: signing in again creates a new one.
+Settings > Account & sync > Delete account. It deletes the sign-in, the profile and every synced round. If a step fails, the app says so and offers to try again. Our server also tries again when someone next syncs. We keep the account ID and deletion time for 31 days after the deletion is complete, only to stop an old device uploading the data again. You may delete the review account: signing in again creates a new one.
+
+SHARED CARDS
+Sharing a finished round makes a public page with the course, date, scores and stats. It carries no name, email address or account, and we do not record whose it is. Because of that, deleting an account takes down only the links made on that device, using keys stored there. If one cannot be taken down at once, the app tries again when it is next opened or online. Links made on other devices are not removed.
 
 LOCATION
 Asked for only after tapping "Use my location" on the course search screen. It sorts courses already on the phone by distance and is not sent anywhere.

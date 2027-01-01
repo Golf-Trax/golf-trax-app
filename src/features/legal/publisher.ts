@@ -2,7 +2,7 @@
  * Who publishes GolfTrax. THE ONLY PLACE these facts are written: the privacy
  * policy and the account deletion page read them from here.
  *
- * Both are missing today. Until they are filled in, the pages leave out every
+ * All are missing today. Until they are filled in, the pages leave out every
  * line that needs them, and `node store/check.mjs` (run before a store build)
  * fails. The website build is not affected.
  */
@@ -11,11 +11,18 @@ export interface Publisher {
   legalName: string | null
   /** A public address someone reads. It is published, so not a personal one. */
   contactEmail: string | null
+  /**
+   * True once the owner has confirmed that every provider named in the privacy
+   * policy must protect data as well as the policy does (App Store guideline
+   * 5.1.1(i)). See docs/STORES.md, step 4. Until then the policy doesn't say so.
+   */
+  providerTermsConfirmed: true | null
 }
 
 export const PUBLISHER: Publisher = {
   legalName: null,
   contactEmail: null,
+  providerTermsConfirmed: null,
 }
 
 const STAND_IN = /\b(todo|tbd|tbc|fixme|placeholder|your|example|changeme|xxx+)\b|[<>[\]{}]/i
@@ -31,6 +38,7 @@ export function publicFacts(p: Publisher): Publisher {
   return {
     legalName: real(p.legalName),
     contactEmail: email && EMAIL.test(email) ? email : null,
+    providerTermsConfirmed: p.providerTermsConfirmed,
   }
 }
 

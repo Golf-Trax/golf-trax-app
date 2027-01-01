@@ -7,9 +7,13 @@ import { DeleteAccountPage } from './DeleteAccountPage'
 import { PrivacyPage } from './PrivacyPage'
 import type { Publisher } from './publisher'
 
-const MISSING: Publisher = { legalName: null, contactEmail: null }
-const STAND_INS: Publisher = { legalName: '[legal name]', contactEmail: 'TODO' }
-const REAL: Publisher = { legalName: 'Fairway Software LLC', contactEmail: 'help@golftrax.app' }
+const MISSING: Publisher = { legalName: null, contactEmail: null, providerTermsConfirmed: null }
+const STAND_INS: Publisher = { ...MISSING, legalName: '[legal name]', contactEmail: 'TODO' }
+const REAL: Publisher = {
+  legalName: 'Fairway Software LLC',
+  contactEmail: 'help@golftrax.app',
+  providerTermsConfirmed: true,
+}
 
 function html(page: 'privacy' | 'delete', publisher: Publisher, auth: Partial<AuthValue> = {}) {
   const Page = page === 'privacy' ? PrivacyPage : DeleteAccountPage
@@ -40,6 +44,14 @@ describe.each(['privacy', 'delete'] as const)('%s page', (page) => {
   it('is served by the app shell, with or without a service worker', () => {
     const path = page === 'privacy' ? '/privacy' : '/delete-account'
     expect(NAVIGATION_FALLBACK_DENYLIST.some((re) => re.test(path))).toBe(false)
+  })
+})
+
+describe('privacy page', () => {
+  it('speaks for the providers only once their terms are confirmed', () => {
+    expect(html('privacy', REAL)).toContain('same or equal protection')
+    const unconfirmed = { ...REAL, providerTermsConfirmed: null }
+    expect(html('privacy', unconfirmed)).not.toContain('equal protection')
   })
 })
 

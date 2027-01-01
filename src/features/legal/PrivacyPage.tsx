@@ -10,7 +10,7 @@ import { publicFacts, PUBLISHER, type Publisher } from './publisher'
 const UPDATED = 'January 1, 2027'
 
 export function PrivacyPage({ publisher = PUBLISHER }: { publisher?: Publisher }) {
-  const { legalName, contactEmail } = publicFacts(publisher)
+  const { legalName, contactEmail, providerTermsConfirmed } = publicFacts(publisher)
 
   return (
     <LegalPage title="Privacy policy">
@@ -31,7 +31,7 @@ export function PrivacyPage({ publisher = PUBLISHER }: { publisher?: Publisher }
           <li>GolfTrax has no ads, and we don’t sell your information.</li>
           <li>The website uses Google Analytics. The iPhone, Android and watch apps don’t.</li>
           <li>Your location is used on your device and isn’t sent to us.</li>
-          <li>You can delete your account, and everything stored with it, at any time.</li>
+          <li>You can delete your account, and the rounds synced to it, at any time.</li>
         </List>
       </Section>
 
@@ -56,11 +56,18 @@ export function PrivacyPage({ publisher = PUBLISHER }: { publisher?: Publisher }
             each finished round: the course, the tees you played (men’s or women’s), the date, your
             scores, putts and fairways, and any notes you wrote;
           </li>
-          <li>when each round was last changed.</li>
+          <li>when each round was last changed;</li>
+          <li>
+            with each round and your profile, when the sign-in that saved it was issued or renewed.
+          </li>
         </List>
         <P>
-          Rounds you haven’t finished aren’t uploaded. We use this information to sign you in and
-          sync your rounds, and for nothing else.
+          Rounds you haven’t finished aren’t uploaded. We use this information to sign you in, sync
+          your rounds and keep deleted data from coming back, and for nothing else.
+        </P>
+        <P>
+          Signing out removes the account’s rounds from that device. If some changes haven’t synced,
+          GolfTrax tries to sync them first, and warns you if they would be lost.
         </P>
       </Section>
 
@@ -94,8 +101,16 @@ export function PrivacyPage({ publisher = PUBLISHER }: { publisher?: Publisher }
         </P>
         <P>
           Shared pages stay up until they’re taken down. Deleting a round doesn’t take down its
-          page. Deleting your account from a device takes down the links made on that device.
+          page. Deleting your account takes down the links made on the device you delete it from,
+          once the deletion is confirmed. If a link can’t be taken down then, GolfTrax tries again
+          each time it’s opened or comes back online on that device. If the app is removed or its
+          storage is cleared first, it can’t take that link down. Links made on other devices keep
+          working.
           {contactEmail && ' You can also email us the link and ask us to remove it.'}
+        </P>
+        <P>
+          Browsers and other apps may keep a copy of a card’s picture for a year or more, even after
+          its link is taken down.
         </P>
       </Section>
 
@@ -141,6 +156,11 @@ export function PrivacyPage({ publisher = PUBLISHER }: { publisher?: Publisher }
             <strong>GolfCourseAPI</strong> receives course searches, as described above.
           </li>
         </List>
+        {providerTermsConfirmed && (
+          <P>
+            Each of them must give your information the same or equal protection as this policy does.
+          </P>
+        )}
         <P>
           Apple and Google may also give us crash reports and download counts, if you’ve allowed
           that in your phone’s settings. These don’t tell us who you are.
@@ -158,12 +178,14 @@ export function PrivacyPage({ publisher = PUBLISHER }: { publisher?: Publisher }
             delay lets your other devices learn that it was deleted.
           </li>
           <li>
-            After you delete your account: your account ID and the time of deletion, for up to 31
-            days, only so that another of your devices can’t upload the old rounds again.
+            After you delete your account: your account ID and the time of deletion, for 31 days
+            after the deletion is complete. This is only so that another of your devices can’t
+            upload the old rounds again. If a step fails, we keep the ID until the deletion is
+            finished.
           </li>
           <li>
-            Our database’s automatic backups: for a limited time after something is deleted, until
-            they’re replaced.
+            Auth0’s sign-in logs and our database’s automatic backups: these may keep data for a
+            limited time after it’s deleted.
           </li>
         </List>
       </Section>

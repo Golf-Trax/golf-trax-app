@@ -47,10 +47,20 @@ The name and address must match the company's registration exactly.
 Cost: nothing. Wait: none.
 
 1. Put the publisher's legal name and a public contact email in `src/features/legal/publisher.ts`. Use a shared address such as `support@`, not a personal one. Someone must read it: people who can't sign in will write there to have accounts deleted, and others to have shared pages removed.
-2. Run `node store/check.mjs`. It fails until both are filled in.
+2. Make the checks in the table below, then run `node store/check.mjs`. It fails until the name, the email and the provider confirmation are filled in.
 3. In Auth0, create the **Native** application for the store apps, with emailed codes turned on, and save its client ID on GitHub as the repository **variable** `VITE_AUTH0_NATIVE_CLIENT_ID` (Settings → Secrets and variables → Actions → Variables). Without it the apps work but have no sign-in.
 4. Turn on account deletion on the server: "Account deletion settings" in [`PHASE2-SETUP.md`](PHASE2-SETUP.md). Until then, the delete button says it isn't available, and **both stores can reject that**.
 5. Deploy the website, then open `https://golftrax.app/privacy` and `https://golftrax.app/delete-account` directly. Delete a test account from the second.
+
+**Only the owner can check these.** The code can't show them:
+
+| Owner must | Where | Why |
+| --- | --- | --- |
+| Confirm that the terms with **Microsoft, Auth0 (Okta), Google and GolfCourseAPI** each require the same or equal protection as our policy | Each provider's data protection terms. We have seen no agreement with GolfCourseAPI; ask them | Apple requires the policy to say so (guideline 5.1.1(i)). Once all four are confirmed, set `providerTermsConfirmed: true` in `src/features/legal/publisher.ts`; until then the page leaves the sentence out. If one doesn't, ask a lawyer or stop using it |
+| Look up how long **Auth0** keeps sign-in logs | Auth0 dashboard, under the plan's log retention | The page says "a limited time". Length: **owner must look up** |
+| Look up how long **Cosmos DB** keeps backups | Azure portal → the Cosmos DB account → Backup & Restore | The page says "a limited time". Length: **owner must look up** |
+
+Once you know the two lengths, put them in `src/features/legal/PrivacyPage.tsx`.
 
 ## 5. Let the build service sign the Apple apps
 
@@ -162,5 +172,5 @@ Cost: nothing. Wait: a few days* for a first review. **Personal accounts: at lea
 The privacy page describes what the code does. It isn't legal advice. Ask about:
 
 - **Europe.** The website starts Google Analytics, which sets cookies, without asking first. European rules generally require consent. The store apps are not affected.
-- Whether you need agreements with Microsoft, Auth0 and Google beyond their standard terms.
+- Whether the providers' standard terms are enough, including for the "same or equal protection" statement in step 4.
 - Whether GolfCourseAPI's terms allow its course data in apps sold or given away in the stores. Apple asks you to confirm you have the rights.

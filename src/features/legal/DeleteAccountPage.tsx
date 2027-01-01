@@ -12,7 +12,7 @@ import { useAuth } from '@/auth/authContext'
 import { SpinnerIcon } from '@/components/icons'
 import { countRounds } from '@/db/roundsRepo'
 import { DeleteAccountDialog } from '@/features/settings/DeleteAccountDialog'
-import { deleteAccount } from '@/sync/accountDeletion'
+import { deleteAccount, type DeletionResult } from '@/sync/accountDeletion'
 import { useSyncStore } from '@/sync/syncStore'
 import { rememberDeletion } from './deletionReturn'
 import { Email, LegalPage, LINK, List, P, Section } from './LegalPage'
@@ -24,7 +24,7 @@ export function DeleteAccountPage({ publisher = PUBLISHER }: { publisher?: Publi
   return (
     <LegalPage title="Delete your GolfTrax account">
       <P>
-        You can delete your account and the data stored with it here, even if you no longer have the
+        You can delete your account and the rounds synced to it here, even if you no longer have the
         app.
         {legalName && ` GolfTrax is published by ${legalName}.`}
       </P>
@@ -34,8 +34,15 @@ export function DeleteAccountPage({ publisher = PUBLISHER }: { publisher?: Publi
       <Section title="In the app">
         <P>
           Open GolfTrax, tap the gear for Settings, then <strong>Delete account</strong> under
-          “Account &amp; sync”. If you never signed in, you have no account and there is nothing on
-          our server to delete. Deleting the app removes the rounds on your phone.
+          “Account &amp; sync”. If you never signed in, you have no account to delete. Removing the app
+          erases the rounds on your phone, but not your account or any links you shared.
+        </P>
+        <P>
+          To delete one round and keep your account, use Rounds in the app. More in our{' '}
+          <Link className={LINK} to="/privacy">
+            privacy policy
+          </Link>
+          .
         </P>
       </Section>
 
@@ -46,34 +53,59 @@ export function DeleteAccountPage({ publisher = PUBLISHER }: { publisher?: Publi
           <li>Your profile</li>
           <li>Share links you made on the device you delete from</li>
         </List>
-        <P>This happens right away and can’t be undone.</P>
+        <P>
+          Deletion starts right away and can’t be undone. If a step fails, you can try again. Our
+          server also tries again when someone next syncs with GolfTrax.
+        </P>
+        <P>
+          Share links are taken down once our server confirms the deletion. If one can’t be, GolfTrax
+          tries again each time it’s opened or comes back online on that device, and Settings shows
+          how many are left. If you remove the app or clear its storage first, it can’t take that
+          link down.
+        </P>
       </Section>
 
-      <Section title="What is not deleted right away">
+      <Section title="What is kept">
         <List>
           <li>
-            Your account ID and the time of deletion are kept for up to 31 days, only so that
-            another of your devices can’t upload the old rounds again.
+            We keep your account ID and the time of deletion for 31 days after the deletion is
+            complete, only so that another of your devices can’t upload the old rounds again. If a
+            step fails, we keep the ID until the deletion is finished.
           </li>
           <li>
-            Our database’s automatic backups keep deleted data for a limited time, until they’re
-            replaced.
-          </li>
-          <li>
-            Your other devices remove synced rounds the next time they connect. Rounds that never
-            finished syncing stay on them.
+            Auth0, our sign-in service, may keep sign-in logs for a limited time. So may our
+            database’s automatic backups.
           </li>
           <li>
             Share links made on other devices keep working. They aren’t connected to your account
             and don’t show your name.
           </li>
+          <li>
+            Browsers and other apps may keep a copy of a shared card’s picture for a year or more,
+            even after its link is taken down.
+          </li>
         </List>
+      </Section>
+
+      <Section title="Your other devices">
         <P>
-          To delete one round and keep your account, use Rounds in the app. More in our{' '}
-          <Link className={LINK} to="/privacy">
-            privacy policy
-          </Link>
-          .
+          If another device syncs within 31 days and its sign-in still works, it removes the synced
+          rounds and signs out. If its sign-in has expired, the rounds stay until someone signs in or
+          out on it.
+        </P>
+        <P>
+          Rounds with changes that haven’t synced, and rounds that were never uploaded, stay on that
+          device.
+        </P>
+      </Section>
+
+      <Section title="If the connection drops">
+        <P>
+          If our server’s answer is lost, GolfTrax tells you it can’t tell whether your account was
+          deleted. Try again. If it still can’t tell, you can choose{' '}
+          <strong>Finish on this device</strong>, which signs you out and keeps or erases the rounds
+          there, as you chose. Your account may still exist, so sign in later with the same email and
+          delete it again to be sure.
         </P>
       </Section>
 
@@ -104,6 +136,18 @@ function DeletePanel() {
   function signIn() {
     rememberDeletion()
     auth.login()
+  }
+
+  /** The report is written for Settings; take it, so it isn't shown twice. */
+  function report(result: DeletionResult): DeletionResult {
+    if (result.ok) {
+      const { notice, setNotice } = useSyncStore.getState()
+      setNotice(null)
+      setOutcome(notice ?? 'Your account has been deleted.')
+      return result
+    }
+    const { finishHere } = result
+    return finishHere ? { ...result, finishHere: async () => report(await finishHere()) } : result
   }
 
   let body
@@ -170,14 +214,7 @@ function DeletePanel() {
           roundCount={roundCount}
           onDelete={async (choice) => {
             const { getToken, endSession } = auth
-            const result = await deleteAccount({ userId, getToken, endSession }, choice)
-            if (result.ok) {
-              // The report is written for Settings; take it, so it isn't shown twice.
-              const { notice, setNotice } = useSyncStore.getState()
-              setNotice(null)
-              setOutcome(notice ?? 'Your account has been deleted.')
-            }
-            return result
+            return report(await deleteAccount({ userId, getToken, endSession }, choice))
           }}
           onClose={() => setConfirming(false)}
         />

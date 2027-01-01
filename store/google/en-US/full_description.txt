@@ -28,7 +28,7 @@ YOUR ROUNDS ARE YOURS
 • No account needed. Rounds are kept on your phone
 • Sign in with your email only if you want finished rounds on your other devices
 • Export a backup file whenever you like
-• Delete your account, and everything stored with it, in the app or on the web
+• Delete your account, and the rounds synced to it, in the app or on the web
 • No ads and no analytics in the app
 
 Searching for a new course, syncing and sharing need an internet connection. GolfTrax does not measure distances on the course.

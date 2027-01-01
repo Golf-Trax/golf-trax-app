@@ -25,7 +25,7 @@ build being submitted.
 | Everything under "Score from your … watch" | The watch app being in that build and tested with a real phone |
 | "Run out of battery, and your round picks up" | The dead-battery test passing on that build |
 | "Sign in with your email", "on your other devices" | `VITE_AUTH0_NATIVE_CLIENT_ID` being set; without it the store apps have no sign-in |
-| "Delete your account … in the app or on the web" | The deletion settings being on the server (`docs/PHASE2-SETUP.md`) |
+| "Delete your account, and the rounds synced to it, in the app or on the web" | The deletion settings being on the server (`docs/PHASE2-SETUP.md`) |
 | "No ads and no analytics in the app" | The native build keeping the analytics ID empty |
 
 Don't add GPS distances, official handicaps, or a number of courses. The app
@@ -43,7 +43,7 @@ don't need an account for anything but sync, and the notes say so first. For syn
 5. Change the password after approval, and set a new one for each review.
 
 This changes nothing in the app or server. The worst a leaked password exposes is
-an empty test account. **Don't** add a fixed code, a hidden bypass or a special
+a test account with one made-up round. **Don't** add a fixed code, a hidden bypass or a special
 case for one address: it would be a permanent way in, on every install.
 
 If no such mailbox can be found, attach a short screen recording of sign-in, sync

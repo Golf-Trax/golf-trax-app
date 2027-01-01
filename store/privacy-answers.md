@@ -12,9 +12,10 @@ worded differently, answer from the evidence column.
 
 | What | When | Where it goes | Kept | Evidence |
 | --- | --- | --- | --- | --- |
-| Email address, account ID | Only if the person signs in | Auth0; the ID also in Azure Cosmos DB | Until the account is deleted; then ID and deletion time up to 31 days | `src/auth/passwordlessClient.ts`, `api/src/auth.js`, `api/src/account-delete.js` |
+| Email address, account ID | Only if the person signs in | Auth0; the ID also in Azure Cosmos DB | Until the account is deleted; then the ID and deletion time for 31 days after the deletion is complete. If a step fails, the ID is kept until it is finished. Auth0's logs may last longer (length to look up) | `src/auth/passwordlessClient.ts`, `api/src/auth.js`, `api/src/account-delete.js`, `api/src/account-finish.js` |
 | Finished rounds: course, tees, date, scores, putts, fairways, notes | Only if signed in | Azure Cosmos DB | Until deleted; a deleted round for 90 days | `api/src/validate.js`, `src/sync/syncClient.ts`, `api/src/sync-core.js` |
-| Share card: course, place, tees, date, scores, stats | When "Share" is opened on a finished round | Azure Cosmos DB, public by link | Until taken down; no account attached | `src/domain/shareCard.ts`, `api/src/share-store.js` |
+| Issue time of the sign-in token (`tokenIat`), with each synced round and the profile | Only if signed in | Azure Cosmos DB | As long as the round or profile | `api/src/functions/sync.js`, `api/src/functions/profile.js` |
+| Share card: course, place, tees, date, scores, stats | When "Share" is opened on a finished round | Azure Cosmos DB, public by link | Until taken down; no account attached. Account deletion takes down only links made on that device. Cached pictures can last a year or more | `src/domain/shareCard.ts`, `api/src/share-store.js`, `src/sync/shareRevocation.ts`, `api/src/functions/share-image.js` |
 | Hashed network address | When a share link is made | Azure Cosmos DB | 2 hours | `consumeRateLimit` in `api/src/share-store.js` |
 | Course search words | When searching | Our server, then GolfCourseAPI | Not stored by our code; GolfCourseAPI's practice unknown | `api/src/functions/search.js`, `api/src/shared.js` |
 
@@ -38,7 +39,7 @@ worded differently, answer from the evidence column.
 | --- | --- | --- | --- |
 | Contact Info → Email Address | App Functionality | Yes | Sign-in |
 | Identifiers → User ID | App Functionality | Yes | Rounds are filed under it |
-| User Content → Other User Content | App Functionality | Yes | Synced rounds and notes |
+| User Content → Other User Content | App Functionality | Yes | Synced rounds and notes, with the sign-in token time stored beside them |
 | Search History | App Functionality | No | Cautious: see below |
 | Other Data | App Functionality | No | Hashed network address, 2 hours, to limit share-link abuse |
 
