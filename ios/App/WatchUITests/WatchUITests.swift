@@ -79,6 +79,10 @@ final class WatchUITests: XCTestCase {
         let first = app.descendants(matching: .any)
             .matching(NSPredicate(format: "label BEGINSWITH 'Hole 1, par 4'")).firstMatch
         XCTAssertTrue(first.waitForExistence(timeout: 20))
+        // watchOS reports the buttons of a dialog as text.
+        func choice(_ words: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", words)).firstMatch
+        }
         func askToFinish() {
             for _ in 0..<15 where !(finish.exists && finish.isHittable) { app.swipeUp() }
             finish.tap()
@@ -86,11 +90,12 @@ final class WatchUITests: XCTestCase {
         }
         askToFinish()
         printPicture(app, "watch-finish-early")
-        app.buttons["Keep playing"].firstMatch.tap()
+        choice("Keep playing").tap()
+        XCTAssertTrue(app.staticTexts["12 holes have no score"].waitForNonExistence(timeout: 5))
         XCTAssertTrue(finish.waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["Pine Ridge"].exists)
         askToFinish()
-        app.buttons["Finish anyway"].firstMatch.tap()
+        choice("Finish anyway").tap()
         XCTAssertTrue(app.staticTexts["Pine Ridge"].waitForExistence(timeout: 5))
     }
 }
