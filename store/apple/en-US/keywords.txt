@@ -1,0 +1,1 @@
+score,tracker,putts,fairways,greens,GIR,handicap,stats,watch,rounds,strokes,par,birdie,course,tee

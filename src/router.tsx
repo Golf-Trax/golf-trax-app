@@ -7,6 +7,7 @@ import { RoundSummaryPage } from '@/features/round-summary/RoundSummaryPage'
 import { LazyFallback } from '@/components/LazyFallback'
 import { LazyRouteError } from '@/components/LazyRouteError'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
+import { ResumeDeletion } from '@/features/legal/ResumeDeletion'
 import { isChunkLoadError } from '@/components/isChunkLoadError'
 
 // Code-split the round-start + peripheral routes so their code doesn't bloat the
@@ -60,6 +61,13 @@ const StatsPage = lazy(() =>
 const SharedRoundPage = lazy(() =>
   import('@/features/share/SharedRoundPage').then((m) => ({ default: m.SharedRoundPage })),
 )
+// Public pages the stores link to; also opened from inside the apps.
+const PrivacyPage = lazy(() =>
+  import('@/features/legal/PrivacyPage').then((m) => ({ default: m.PrivacyPage })),
+)
+const DeleteAccountPage = lazy(() =>
+  import('@/features/legal/DeleteAccountPage').then((m) => ({ default: m.DeleteAccountPage })),
+)
 
 /**
  * Wrap a lazily-loaded route element in a per-route-keyed error boundary +
@@ -102,7 +110,11 @@ const createRouter =
 export const router = createRouter([
   {
     path: '/',
-    element: <AppLayout />,
+    element: (
+      <ResumeDeletion>
+        <AppLayout />
+      </ResumeDeletion>
+    ),
     children: [
       // `handle.screen` marks the three tab routes for AppLayout's persistent
       // AppHeader (see TabHandle there) — omit it on any route that should
@@ -126,6 +138,8 @@ export const router = createRouter([
   },
   { path: '/round/:roundId', element: <RoundEntryPage /> },
   { path: '/round/:roundId/summary', element: <RoundSummaryPage /> },
+  { path: '/privacy', element: lazyRoute('privacy', <PrivacyPage />) },
+  { path: '/delete-account', element: lazyRoute('delete-account', <DeleteAccountPage />) },
   // Normally served by the backend, not here — see SharedRoundPage for what this
   // route does and does not rescue.
   { path: '/r/:shareId', element: lazyRoute('shared-round', <SharedRoundPage />) },

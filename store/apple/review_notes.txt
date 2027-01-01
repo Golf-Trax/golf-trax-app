@@ -1,0 +1,35 @@
+NO ACCOUNT IS NEEDED
+Every feature except syncing between devices works without signing in. There are no purchases, ads or locked features.
+
+QUICK TEST (about 3 minutes)
+1. Open GolfTrax and start a new round.
+2. Search for a course and pick one, or choose to add a course by hand, which works offline. Pick a tee and start.
+3. Turn on Airplane Mode. Everything from here works without a connection.
+4. Tap a cell in the grid. The row is your score and the column is your putts, with the fairway on par 4s and 5s. One tap records all of it and moves to the next hole. Undo takes it back.
+5. Force-quit the app and reopen it. The round is on the home screen, with every score.
+6. Finish the round to see the scorecard, then open Stats.
+
+APPLE WATCH
+With a round in progress on the iPhone, open GolfTrax on the paired watch. Tap a cell to record score and putts, or flick right (fairway hit) or left (fairway missed). The haptic plays after the score is saved on the watch. Put the watch out of range or the phone in Airplane Mode with Bluetooth off, keep scoring, then reconnect: the scores appear on the iPhone. If both recorded a different score for a hole, the app shows both and asks which is right.
+
+WHY THIS IS AN APP AND NOT A WEBSITE (4.2)
+- A native SwiftUI Apple Watch app with its own saved scores, which works without the phone.
+- Native code on the iPhone that exchanges scores with the watch and wakes to receive them.
+- A second copy of every round in native files, so a round survives if web storage is lost.
+- All screens are inside the app. It loads no pages from our website and is fully usable on first launch with no connection.
+The website cannot do the first three.
+
+SIGN-IN (optional)
+Settings > Account & sync. We have no passwords: the app emails a code to the address entered. To test it, use the review address and the mailbox sign-in given in the Sign-In Information fields of this submission:
+1. Enter the review email address in the app and tap "Send me a code".
+2. Open the mailbox in any browser, at the web address in the last line of these notes, with the same user name and password.
+3. Type the newest code into the app.
+You may also use any address of your own. This is our own account system, with no third-party or social login (4.8).
+
+ACCOUNT DELETION (5.1.1(v))
+Settings > Account & sync > Delete account. It deletes the sign-in, profile and every synced round at once. You may delete the review account: signing in again creates a new one.
+
+LOCATION
+Asked for only after tapping "Use my location" on the course search screen. It sorts courses already on the phone by distance and is not sent anywhere.
+
+Mailbox web address: [ADD WHEN SUBMITTING]

@@ -1,0 +1,141 @@
+# Publishing GolfTrax: what to do, in order
+
+For the person who owns the accounts. Texts and answers to paste are in
+[`store/`](../store/README.md). Waiting times marked * are estimates.
+
+**Cost:** $99 a year to Apple, $25 once to Google. A D-U-N-S number is free.
+
+**Time:** plan on about 3 to 5 weeks*, nearly all of it waiting for checks. Start
+steps 1 to 3 first, as everything else waits for them.
+
+## 1. Decide who the publisher is
+
+Cost: nothing, if the company exists. Wait: none.
+
+The publisher's name is shown publicly in both stores. Choose one and use exactly
+the same name everywhere.
+
+- **An organization (recommended).** It must be a registered legal entity such as an LLC; a trading name isn't enough. It needs a D-U-N-S number, a working website on its own domain, and an email address on that domain.
+- **You personally.** Quicker to open, but your own name is shown in both stores. Google also makes new personal accounts run a test with **12 people opted in for 14 days in a row** before publishing.
+
+Also check the name. The App Store already has **GolfTrak** (by Golftrak, Inc.)
+and there is a golf app called **GolfTraxx**. Search both stores and the US
+trademark register, and ask a lawyer if it matters to you, before paying for
+anything tied to the name.
+
+## 2. Get the D-U-N-S number (organizations only)
+
+Cost: free. Wait: up to 5 business days, then up to 2 more before Apple sees it.
+
+Look the company up through Apple's D-U-N-S page first: it may already have one.
+The name and address must match the company's registration exactly.
+
+## 3. Open the two developer accounts
+
+**Apple Developer Program**, as an Organization. Cost: $99 a year. Wait: a few days to two weeks*.
+
+1. Use an Apple Account with two-factor sign-in on, and your real name.
+2. You must have the authority to sign contracts for the company.
+
+**Google Play Console**, as an Organization. Cost: $25 once. Wait: a few days to two weeks*.
+
+1. Have company documents and your ID ready for verification.
+2. The developer contact details you enter are shown publicly.
+
+## 4. Give the project what it's missing
+
+Cost: nothing. Wait: none.
+
+1. Put the publisher's legal name and a public contact email in `src/features/legal/publisher.ts`. Use a shared address such as `support@`, not a personal one. Someone must read it: people who can't sign in will write there to have accounts deleted, and others to have shared pages removed.
+2. Run `node store/check.mjs`. It fails until both are filled in.
+3. In Auth0, create the **Native** application for the store apps, with emailed codes turned on, and put its client ID in the build as `VITE_AUTH0_NATIVE_CLIENT_ID`. Without it the apps work but have no sign-in.
+4. Turn on account deletion on the server: "Account deletion settings" in [`PHASE2-SETUP.md`](PHASE2-SETUP.md). Until then, the delete button says it isn't available, and **both stores can reject that**.
+5. Deploy the website, then open `https://golftrax.app/privacy` and `https://golftrax.app/delete-account` directly. Delete a test account from the second.
+
+## 5. Let the build service sign the Apple apps
+
+Cost: nothing. Wait: none.
+
+App Store Connect → Users and Access → Integrations → App Store Connect API →
+**Team Keys** → create one with the **Admin** role, which cloud signing needs. The
+file can be downloaded **once**. It can manage your whole Apple account, so store
+it only as a secret in the build service, never in the project or an email.
+
+## 6. Create the app in App Store Connect
+
+Cost: nothing. Wait: none.
+
+1. Accept the agreements under Business. The free-app agreement is enough if GolfTrax is free.
+2. New app → iOS → bundle ID `app.golftrax`. The name is reserved from this moment, so you will learn here if it's taken.
+3. Paste the texts from `store/apple/en-US/`. Category: Sports.
+4. Privacy policy URL: `https://golftrax.app/privacy`. Support URL: a page showing your contact email. The privacy page does once step 4 is done; a proper support page is better.
+5. Fill in App Privacy and the age rating from [`store/privacy-answers.md`](../store/privacy-answers.md).
+6. **EU trader declaration** (Business → Compliance). Apple requires an answer even if you don't sell in the EU. A company publishing an app professionally is usually a trader, but it's your call to make. For a trader, Apple shows your address, phone number and email on EU store pages, and asks for documents to verify them.
+7. Choose the price and countries.
+
+## 7. Add the Apple screenshots
+
+Cost: nothing. Wait: none. Use real screens from the finished apps.
+
+- **iPhone:** 1320 × 2868, 1290 × 2796 or 1260 × 2736. Up to 10; three to five is plenty. App Store Connect tells you if it wants another size.
+- **Apple Watch:** at least one, for example 416 × 496. Use the same size throughout.
+- **iPad:** not needed. GolfTrax is built for iPhone only.
+
+## 8. Test, then submit to Apple
+
+Cost: nothing. Wait: Apple says 90% of submissions are reviewed within 48 hours. Allow for one rejection and resubmission.
+
+1. Install through **TestFlight** on a real iPhone and Apple Watch. Play a round.
+2. Set up the review mailbox ([`store/README.md`](../store/README.md)).
+3. Paste `store/apple/review_notes.txt`, with the mailbox's web address in the last line, and put its sign-in details in Sign-In Information.
+4. Choose to release manually, so that you pick the day.
+
+## 9. Create the app in Play Console
+
+Cost: nothing. Wait: none.
+
+1. Create app → GolfTrax → App → Free. A free app can't be made paid later.
+2. Paste the texts from `store/google/en-US/`. Category: Sports.
+3. Add a 512 × 512 icon, a 1024 × 500 feature graphic and at least two phone screenshots.
+4. Under App content, fill in every form from [`store/privacy-answers.md`](../store/privacy-answers.md). In **Data safety**, the account deletion URL is `https://golftrax.app/delete-account`.
+5. Accept Play App Signing. Keep a safe copy of the upload key.
+
+## 10. Upload the first Android version by hand
+
+Cost: nothing. Wait: minutes.
+
+Google's upload service can't create an app's first release. Upload the phone
+bundle (`.aab`) yourself under Internal testing, and install it on a real phone.
+Later versions can be uploaded automatically.
+
+## 11. Add the Wear OS app
+
+Cost: nothing. Wait: a separate review, a few days*.
+
+1. Test and release → Advanced settings → **Form factors** → Add → **Wear OS**. Agree to its review policy.
+2. Add at least one square watch screenshot, showing only the app: no watch frame and no added text.
+3. Upload the watch bundle to the **Wear OS track**, which is separate from the phone's. It has the same package name and signing key, and its own version number.
+
+If the watch app is refused, it can hold up later changes to the listing until it
+is fixed.
+
+## 12. Test and publish on Google Play
+
+Cost: nothing. Wait: a few days* for a first review. **Personal accounts: at least 14 more days** for the 12-person test, then a request for access.
+
+1. Run a closed test.
+2. Promote the phone and watch releases to production, and start with a small share of users.
+
+## Afterwards
+
+- Renew Apple each year. If it lapses, the app leaves the store.
+- Change the review mailbox password after each review.
+- When the app starts collecting, sending or keeping anything new, update the privacy page, `store/privacy-answers.md` and both stores' forms **before** releasing it.
+
+## Worth a lawyer's hour
+
+The privacy page describes what the code does. It isn't legal advice. Ask about:
+
+- **Europe.** The website starts Google Analytics, which sets cookies, without asking first. European rules generally require consent. The store apps are not affected.
+- Whether you need agreements with Microsoft, Auth0 and Google beyond their standard terms.
+- Whether GolfCourseAPI's terms allow its course data in apps sold or given away in the stores. Apple asks you to confirm you have the rights.

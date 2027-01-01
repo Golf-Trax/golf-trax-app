@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '@/db/db'
 import { countRounds } from '@/db/roundsRepo'
@@ -183,7 +184,12 @@ export function SettingsPage() {
 
       <AccountSection />
 
-      <p className="mt-8 text-center text-xs text-slate-400">Version {__APP_VERSION__}</p>
+      <p className="mt-8 text-center text-sm">
+        <Link to="/privacy" className="inline-flex h-11 items-center text-slate-600 underline">
+          Privacy policy
+        </Link>
+      </p>
+      <p className="mt-2 text-center text-xs text-slate-400">Version {__APP_VERSION__}</p>
 
       {pending && (
         <ConfirmDialog
