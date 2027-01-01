@@ -39,6 +39,8 @@ async function powerOn() {
   )
   await until('the phone to start', () => adb('shell', 'getprop', 'sys.boot_completed') === '1', 300_000)
   await until('the package manager', () => adb('shell', 'pm', 'path', 'android').startsWith('package:'), 60_000)
+  // Until then Android says that apps don't exist. It comes a while after "boot completed".
+  await until('the phone to unlock its storage', () => adb('shell', 'am', 'get-started-user-state', '0').includes('RUNNING_UNLOCKED'), 120_000)
 }
 
 /** SIGKILL for the whole process group: the launcher and the machine it runs. */
@@ -57,7 +59,8 @@ async function cutPower() {
 }
 
 async function openApp() {
-  adb('shell', 'am', 'start', '-W', '-n', `${APP}/.MainActivity`)
+  await until('the app to be installed', () => adb('shell', 'pm', 'path', APP).startsWith('package:'), 60_000)
+  await until('the app to open', () => /Status: ok/.test(adb('shell', 'am', 'start', '-W', '-n', `${APP}/.MainActivity`)), 60_000)
   const pid = await until('the app to run', () => adb('shell', 'pidof', APP))
   adb('forward', `tcp:${DEVTOOLS}`, `localabstract:webview_devtools_remote_${pid}`)
   const page = await Page.attach(DEVTOOLS)
@@ -95,6 +98,8 @@ async function leavesAppAndReturns(what, shot) {
 try {
   await powerOn()
   adb('install', '-r', apk)
+  // The installation is not on trial. Nothing is synced from here on.
+  adb('shell', 'sync')
   let page = await openApp()
   screenshot('phone-1-home')
   await startRound(page)
