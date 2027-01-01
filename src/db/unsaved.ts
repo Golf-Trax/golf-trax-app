@@ -280,7 +280,19 @@ export async function recoverUnsaved(): Promise<void> {
       if (round?.status === 'draft' && !round.deletedAt) await finalizeRound(id)
     }
   }
-  localStorage.removeItem(STASH_KEY)
+  forget(stashed)
+}
+
+/**
+ * Drop the entries just replayed. One that another tab has added to meanwhile is
+ * kept whole for the next start; replaying an edit twice changes nothing.
+ */
+function forget(replayed: [string, Edits][]): void {
+  const stash = readStash()
+  for (const [id, edits] of replayed) {
+    if (JSON.stringify(stash[id]) === JSON.stringify(edits)) delete stash[id]
+  }
+  writeStash(stash)
 }
 
 if (typeof window !== 'undefined') {

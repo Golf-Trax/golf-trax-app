@@ -67,7 +67,7 @@ async function apiFetch(path: string, token: string, init?: RequestInit): Promis
  */
 export async function prepareMerge(): Promise<void> {
   await db.rounds
-    .filter((r) => r.owner === 'local' && r.status === 'complete')
+    .filter((r) => (r.owner === 'local' || r.refused === 1) && r.status === 'complete')
     .modify({ dirty: 1 })
 }
 
@@ -113,7 +113,7 @@ async function pushChanges(token: string, userId: string): Promise<void> {
         // Server rejected as structurally invalid — quarantine locally so we
         // stop re-pushing it every cycle, but keep it visible/exportable.
         const next = ack.invalid
-          ? reconcilePushReject(snap, current)
+          ? reconcilePushReject(snap, current, userId)
           : reconcilePushAck(snap, current, ack, userId)
         if (next) await db.rounds.put(next)
       }
@@ -136,7 +136,7 @@ async function putRevived(round: Round): Promise<boolean> {
 
 /** Clean account rounds: the ones a full resync may drop if the server lacks them. */
 function isSynced(r: Round, userId: string): boolean {
-  return r.owner === userId && r.dirty !== 1 && r.version !== undefined
+  return r.owner === userId && r.dirty !== 1 && r.refused !== 1 && r.version !== undefined
 }
 
 /**
@@ -257,7 +257,10 @@ export async function clearAccountRounds({ discardUnsynced = false } = {}): Prom
   return db.transaction('rw', db.rounds, db.syncState, async () => {
     const account = db.rounds.filter((r) => typeof r.owner === 'string' && r.owner !== 'local')
     if (!discardUnsynced) {
-      const unsynced = await account.clone().filter((r) => r.dirty === 1).count()
+      const unsynced = await account
+        .clone()
+        .filter((r) => r.dirty === 1 || (r.refused === 1 && !r.deletedAt))
+        .count()
       if (unsynced) return unsynced
     }
     await account.delete()

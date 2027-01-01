@@ -111,6 +111,27 @@ describe('replaying the stash', () => {
   })
 })
 
+describe('a stash arriving while recovery is running', () => {
+  it('is kept for the next start', async () => {
+    lostHole({ score: 7 }, { score: 5 })
+    stashUnsaved()
+    const real = db.transaction.bind(db)
+    const spy = vi.spyOn(db, 'transaction').mockImplementationOnce(((...args: unknown[]) => {
+      // Another tab closes with a note while this replay is under way.
+      const stash = JSON.parse(store.get('golftrax.unsaved')!)
+      stash[id] = { ...stash[id], notes: 'late', notesWas: [(stash[id].notes ?? 'start')] }
+      store.set('golftrax.unsaved', JSON.stringify(stash))
+      return (real as (...a: unknown[]) => unknown)(...args)
+    }) as never)
+    await recoverUnsaved()
+    spy.mockRestore()
+    await recoverUnsaved()
+    expect((await row()).notes).toBe('late')
+    expect((await row()).holes[0].score).toBe(7)
+    expect(store.size).toBe(0)
+  })
+})
+
 describe('a save cut off by closing the app', () => {
   it('finishes at the next start, even if no pagehide ever fired', async () => {
     const spy = vi.spyOn(db, 'transaction').mockImplementationOnce(never)

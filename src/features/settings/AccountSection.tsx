@@ -124,7 +124,7 @@ export function AccountSection() {
           {unsynced > 0 && (
             <ConfirmDialog
               title="Changes not synced yet"
-              message={`${unsynced} ${unsynced === 1 ? 'round has' : 'rounds have'} changes that exist only on this device. Signing out deletes them for good. Stay signed in to sync them later.`}
+              message={`${unsynced} ${unsynced === 1 ? 'round has' : 'rounds have'} changes that exist only on this device. Signing out deletes them for good. Stay signed in to sync them later, or to export a backup first.`}
               confirmLabel="Delete and sign out"
               cancelLabel="Stay signed in"
               destructive

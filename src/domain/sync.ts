@@ -140,7 +140,7 @@ export interface ApplyResult {
  * pending edit.
  *
  * Winning the id never destroys an edit the server does not have. A local copy
- * that is unpushed (`dirty`, or a refused round now `owner = 'local'`) and
+ * that is unpushed (`dirty`, `refused`, or `owner = 'local'`) and
  * differs from the remote one is returned as `revived`: a copy under a new id.
  * That covers both a concurrent edit elsewhere and a delete elsewhere. Three
  * cases need no copy: the remote copy is our own write whose reply was lost; the
@@ -193,7 +193,7 @@ export function applyPull(local: Round | null, remote: SyncRound, accountId: str
       : { round: applied(), changed: true }
   }
 
-  const unpushed = local.dirty === 1 || local.owner === 'local'
+  const unpushed = local.dirty === 1 || local.owner === 'local' || local.refused === 1
   if (!unpushed) return { round: applied(), changed: true }
 
   // Our own earlier write coming back: the local copy is simply newer.
@@ -272,19 +272,20 @@ export function reconcilePushAck(
  * Fold a "structurally invalid, not stored" push result into the local round, so
  * it stops being re-pushed every cycle without ever being lost.
  *
- * The device now holds the only copy of this state, so the round becomes
- * `owner = 'local'`: sign-out (§11.5) and full resync (§11.3) both delete
- * account-owned rounds on the assumption the server has them. Signing in again
- * re-offers it (§6.4). It is marked `refused` so the UI can say so. Returns null when the round changed mid-flight — it stays
- * dirty so the newer edit gets its own verdict.
+ * The device now holds the only copy of this state, so the round is marked
+ * `refused`: sign-out (§11.5) treats it as unsynced and a full resync (§11.3)
+ * leaves it. It stays the account's, so another account never receives it, and
+ * is offered again at its next sign-in. Returns null when the round changed
+ * mid-flight — it stays dirty so the newer edit gets its own verdict.
  */
 export function reconcilePushReject(
   pushedSnapshot: Pick<Round, 'updatedAt' | 'deletedAt'>,
   current: Round,
+  accountId: string,
 ): Round | null {
   const unchanged =
     current.updatedAt === pushedSnapshot.updatedAt && current.deletedAt === pushedSnapshot.deletedAt
-  return unchanged ? { ...current, owner: 'local', dirty: 0, refused: 1 } : null
+  return unchanged ? { ...current, owner: accountId, dirty: 0, refused: 1 } : null
 }
 
 // --- Selection & payload helpers -----------------------------------------

@@ -518,6 +518,30 @@ describe('a rejected round is never lost', () => {
     expect((await db.rounds.get('bad'))?.notes).toBe('only copy')
   })
 
+  it('stays with its account: sign-out warns, and keeps it unless told to discard', async () => {
+    await quarantine()
+    expect(await db.rounds.get('bad')).toMatchObject({ owner: USER, dirty: 0 })
+    expect(await clearAccountRounds()).toBe(1)
+    expect(await db.rounds.get('bad')).toBeDefined()
+    expect(await clearAccountRounds({ discardUnsynced: true })).toBe(0)
+    expect(await db.rounds.get('bad')).toBeUndefined()
+  })
+
+  it('is never uploaded into another account', async () => {
+    await quarantine()
+    await prepareMerge()
+    await sync(getToken, 'auth0|someone-else')
+    expect(server.docs.get('bad')?.notes).not.toBe('only copy')
+    expect(await db.rounds.get('bad')).toMatchObject({ owner: USER, notes: 'only copy' })
+  })
+
+  it('is offered again when its account signs back in', async () => {
+    await quarantine()
+    await prepareMerge()
+    await sync(getToken, USER)
+    expect(server.docs.get('bad')?.notes).toBe('only copy')
+  })
+
   it('stays queued if it was corrected while the push was in flight', async () => {
     await quarantine(() => db.rounds.update('bad', { updatedAt: '2026-07-02T00:00:00.000Z' }))
     expect((await db.rounds.get('bad'))?.dirty).toBe(1)

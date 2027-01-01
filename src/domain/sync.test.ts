@@ -365,8 +365,8 @@ describe('a refused round (client only)', () => {
   const local = { ...({} as Round), id: 'r', updatedAt: 't1', dirty: 1 as const, owner: 'u' }
 
   it('is marked on refusal and unmarked on acceptance', () => {
-    const refused = reconcilePushReject(local, local)!
-    expect(refused.refused).toBe(1)
+    const refused = reconcilePushReject(local, local, 'u')!
+    expect(refused).toMatchObject({ refused: 1, owner: 'u', dirty: 0 })
     const ack = { id: 'r', accepted: true, version: 1 }
     expect(reconcilePushAck(refused, refused, ack, 'u')).not.toHaveProperty('refused')
   })

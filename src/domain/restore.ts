@@ -174,12 +174,19 @@ function mergeLive(local: Round, incoming: Round, now: string): RoundMerge {
 }
 
 /**
+ * How far past the first gap in a copy chain to look. A backup's `~N` is only a
+ * number in a file, so counting up to it could take forever. Missing a twin
+ * further out costs one spare copy, never data.
+ */
+const CHAIN_PROBE = 100
+
+/**
  * Whether the same round is already here under another id of its chain (the
  * original, or a restored copy of it), content and all.
  */
 function hasTwin(round: Round, find: (id: string) => Round | undefined): boolean {
   const base = round.id.replace(/~\d+$/, '')
-  const own = Number(round.id.slice(base.length + 1))
+  const own = Math.min(Number(round.id.slice(base.length + 1)), CHAIN_PROBE)
   for (let n = 0, id = base; ; n++, id = restoredId(id)) {
     const row = find(id)
     if (row && !row.deletedAt && sameContent(row, round)) return true

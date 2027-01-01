@@ -118,3 +118,17 @@ describe('restore meeting edits the server does not have', () => {
     expect(merge(backup, gone, kept)?.write).toMatchObject({ id: 'r1~2' })
   })
 })
+
+describe('a backup round with an enormous copy number', () => {
+  it('is restored without counting up to it', () => {
+    let lookups = 0
+    const incoming = {
+      id: 'r~1000000000',
+      status: 'complete',
+      holes: [],
+      updatedAt: NEW,
+    } as unknown as Round
+    const merge = mergeRound(incoming, () => (++lookups > 1000 ? expect.fail('too many') : undefined), NEW)
+    expect(merge?.outcome).toBe('added')
+  })
+})

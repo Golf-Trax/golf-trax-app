@@ -436,7 +436,9 @@ must exist in the `version(2)` migration or we pay for a second migration later.
 
 A round also takes the account's `owner` as soon as it is pushed (the server may
 hold it even if no reply arrives) or saved while signed in, so another account
-never receives it. Only a round the server cannot hold (no `version`, never sent)
+never receives it. A round the server refuses stays with its account too, marked
+`refused`: sign-out counts it as unsynced, a full resync leaves it, and the next
+sign-in of that account offers it again. Only a round the server cannot hold (no `version`, never sent)
 is hard-deleted.
 
 Sign-out first pushes outstanding changes. If any cannot be pushed, nothing is
