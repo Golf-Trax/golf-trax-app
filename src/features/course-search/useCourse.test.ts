@@ -86,6 +86,12 @@ describe('resolveCourse', () => {
     expect(result.tees.male).toHaveLength(0) // lean copy, no hard error
   })
 
+  it('surfaces a spent limit instead of a lean copy with no tees', async () => {
+    await cacheCourse(leanCourse)
+    stubFetch(() => ({ status: 429, body: { reason: 'daily-limit' } }))
+    await expect(resolveCourse('34')).rejects.toMatchObject({ kind: 'daily-limit' })
+  })
+
   it('rejects when nothing is cached and the fetch fails', async () => {
     stubFetch(() => ({ status: 500, body: { error: 'down' } }))
     await expect(resolveCourse('34')).rejects.toBeTruthy()

@@ -75,3 +75,18 @@ describe('searchCourses', () => {
     expect(results.every((c) => typeof c.id === 'string')).toBe(true)
   })
 })
+
+describe('429 handling', () => {
+  it.each(['daily-limit', 'ip-limit', 'supplier-limit'])(
+    'reports a proxy %s as a spent limit, not a momentary one',
+    async (reason) => {
+      stubFetch({ error: 'x', reason }, 429)
+      await expect(searchCourses('pine')).rejects.toMatchObject({ kind: 'daily-limit' })
+    },
+  )
+
+  it('keeps a bare 429 as rate-limited', async () => {
+    stubFetch({}, 429)
+    await expect(searchCourses('pine')).rejects.toMatchObject({ kind: 'rate-limited' })
+  })
+})
