@@ -90,6 +90,8 @@ export class Watch {
     for (const f of readdirSync(folder)) {
       if (f.endsWith('.lock')) rmSync(path.join(folder, f), { recursive: true, force: true })
     }
+    // It makes this computer's key, which the watch must be given as it starts, or it refuses us.
+    execFileSync('adb', ['start-server'], { timeout: 60_000, stdio: 'ignore' })
     // A cold boot each time: a snapshot would bring memory back and prove nothing.
     this.#emulator = spawn(
       `${process.env.ANDROID_HOME}/emulator/emulator`,
