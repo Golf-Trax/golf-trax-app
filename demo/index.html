@@ -88,18 +88,18 @@ table{width:100%;border-collapse:collapse}td{padding:12px 16px 12px 0;border-top
 <section class="state"><div class="wrap">
 <h2>Where it stands</h2>
 <dl class="nums">
-<div><dt>Taps for a full round, was 69</dt><dd>20</dd></div>
+<div><dt>Taps for a full round, was 69</dt><dd>20 to 23</dd></div>
 <div><dt>Earlier tests still passing</dt><dd>355 of 355</dd></div>
-<div><dt>Lost scores in the sealed tests</dt><dd>Running</dd></div>
+<div><dt>Lost scores in the sealed tests</dt><dd>0 of 8,526</dd></div>
 <div><dt>Battery over four hours</dt><dd>Not yet</dd></div>
 </dl>
 <table><tbody>
 <tr><td>Scoring that survives disagreement</td><td>Working. This page runs it.</td></tr>
 <tr><td>One-tap phone screen</td><td>Working. The website keeps its keypad by default, with a switch. The store apps start on one-tap.</td></tr>
 <tr><td>Account deletion</td><td>Built, including the button in Settings. Tested against stand-ins, not yet against the live services.</td></tr>
-<tr><td>Android and Wear OS apps</td><td>Both build on GitHub. Not yet run on any device.</td></tr>
-<tr><td>iPhone and Apple Watch apps</td><td>Written. The first build is running on GitHub now.</td></tr>
-<tr><td>Sealed four-hour round tests</td><td>Written by a separate tester who builds nothing. The first scoring run is under way.</td></tr>
+<tr><td>Android and Wear OS apps</td><td>Both build and pass their checks on GitHub. Next: cut the power on a simulated phone mid-round and compare the scores. Not yet run on a real device.</td></tr>
+<tr><td>iPhone and Apple Watch apps</td><td>The iPhone app builds with the watch app inside it, and passes its first tests on simulators. Touch tests on the watch come next. Not yet run on a real device.</td></tr>
+<tr><td>Sealed four-hour round tests</td><td>All 116 scored cases pass: no signal for four hours, batteries dying mid-round, phone and watch disagreeing. A separate tester wrote and scored them. The first run failed one case, a high-scoring round that took 27 taps, so the phone now shows scores up to five over par at once. The tests use the phone app and the Wear OS scoring code. They do not cover the Apple Watch code, the radio link between real devices or a real power cut.</td></tr>
 <tr><td>Yardage to the green</td><td>Waits for the course maps job.</td></tr>
 </tbody></table>
 </div></section>
