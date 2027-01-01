@@ -79,9 +79,10 @@ final class WatchUITests: XCTestCase {
         let first = app.descendants(matching: .any)
             .matching(NSPredicate(format: "label BEGINSWITH 'Hole 1, par 4'")).firstMatch
         XCTAssertTrue(first.waitForExistence(timeout: 20))
-        // watchOS reports the buttons of a dialog as text.
-        func choice(_ words: String) -> XCUIElement {
-            app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", words)).firstMatch
+        // The dialog is the system's, and its buttons can't be found by their words. Touch
+        // them where they are on the smallest watch: what follows shows which was hit.
+        func touch(height: CGFloat) {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: height)).tap()
         }
         func askToFinish() {
             for _ in 0..<15 where !(finish.exists && finish.isHittable) { app.swipeUp() }
@@ -90,12 +91,13 @@ final class WatchUITests: XCTestCase {
         }
         askToFinish()
         printPicture(app, "watch-finish-early")
-        choice("Keep playing").tap()
+        print(app.debugDescription)
+        touch(height: 0.85) // Keep playing
         XCTAssertTrue(app.staticTexts["12 holes have no score"].waitForNonExistence(timeout: 5))
         XCTAssertTrue(finish.waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["Pine Ridge"].exists)
         askToFinish()
-        choice("Finish anyway").tap()
+        touch(height: 0.63) // Finish anyway
         XCTAssertTrue(app.staticTexts["Pine Ridge"].waitForExistence(timeout: 5))
     }
 }
