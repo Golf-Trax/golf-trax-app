@@ -177,21 +177,26 @@ test.describe('Opening a share link in the app', () => {
   })
 
   test('"Try again" re-requests the card and recovers', async ({ page }) => {
-    // `attempts` is the point: the button has to produce a SECOND request, not
-    // just repaint the failed one.
+    // Fail every request until the click, not just the first: under CPU load
+    // the page can request the card twice on its own while loading, and serving
+    // the second one a good image would mean the failure notice never appears.
     let attempts = 0
+    let retryClicked = false
     await page.route(IMAGE_ROUTE, (route) => {
       attempts += 1
-      if (attempts === 1) return route.fulfill({ status: 500 })
+      if (!retryClicked) return route.fulfill({ status: 500 })
       return route.fulfill({ status: 200, contentType: 'image/png', body: PNG_1PX })
     })
     await page.goto('/r/MDUBlwoS_Cb9UOT6E05kkw')
 
     await expect(page.getByText(/Couldn’t load this round/)).toBeVisible()
+    const attemptsBeforeClick = attempts
+    retryClicked = true
     await page.getByRole('button', { name: 'Try again' }).click()
 
     await expectCardDecoded(page)
-    expect(attempts).toBe(2)
+    // The button has to produce a NEW request, not just repaint the failed one.
+    expect(attempts).toBeGreaterThan(attemptsBeforeClick)
   })
 
   test('a retry that fails again keeps focus and announces itself', async ({ page }) => {
