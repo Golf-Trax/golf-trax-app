@@ -44,8 +44,8 @@ worded differently, answer from the evidence column.
 Everything else: **not collected**, including Location, Usage Data, Diagnostics
 and Health & Fitness. Scores are typed in, not measured by a sensor.
 
-`ios/App/App/PrivacyInfo.xcprivacy` must list the same five. It has the first
-three; Search History and Other Data are included, unlinked.
+`ios/App/App/PrivacyInfo.xcprivacy` must list the same five, with Search History
+and Other Data unlinked.
 
 **Search History** can be dropped only once the owner has confirmed both that
 GolfCourseAPI does not keep searches and that Application Insights is off for the
