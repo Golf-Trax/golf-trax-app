@@ -7,8 +7,9 @@ Three sources, best first, mixed within a course when one is incomplete:
 Holes get a number from geometry only when the order is clear (see NUMBER_MARGIN).
 
   holes.py train            fit the matcher on two thirds of the open courses that have lines
-  holes.py run [OUT] [N]    write data/holes.parquet
-  holes.py eval             hide the lines on the remaining open courses and score
+  holes.py refit MODEL_OUT  then the matcher and the practice check again, with damaged copies, for finder outlines
+  holes.py run [OUT] [N] [FOUND]  write data/holes.parquet; FOUND = folder of finder files <course_id>.geojson to merge in
+  holes.py eval [MODEL]     hide the lines on the remaining open courses and score
 The models are derived from OSM, so they live with the data, not in the repo.
 """
 import ctypes, hashlib, json, math, os, pickle, re, subprocess, sys, tempfile, time
@@ -20,7 +21,8 @@ from scipy.cluster.hierarchy import fcluster, linkage
 
 D = os.environ.get('GOLFMAP_DATA', '/workspace/golfmap/data')
 YD = 0.9144
-MODEL = f'{D}/holes_model.pkl'
+MODEL = f'{D}/holes_model.pkl'           # first fit; the finder's second stage (finder/context.py) was fitted on its answers
+FINAL = f'{D}/holes_model2.pkl'          # refitted with damaged copies; for courses with finder outlines
 NUMBER_MARGIN = 0.80          # chance the whole order is right needed before an inferred number is given
 CLASSES = ('green', 'tee', 'fairway', 'driving_range', 'water_hazard', 'lateral_water_hazard')
 
@@ -220,6 +222,7 @@ def hole_tees(C, holes, free=None, tee_nums=True):
     L = np.array([h['line'] for h in hl], object)
     S = np.array([start_of(h) for h in hl])
     U = np.array([first_leg(h['line']) for h in hl])
+    P3 = np.array([h.get('par') == 3 or (h.get('par') is None and h['line'].length < 210) for h in hl])
     for t, (fid, p, tags) in enumerate(C.T):
         if free is not None and t not in free:
             continue
@@ -233,7 +236,9 @@ def hole_tees(C, holes, free=None, tee_nums=True):
         cost = np.where(behind, off * 0.9, off + 0.05 * along)
         v = C.tc[t] - S                                     # a back tee sits in line; one well to the side is a neighbour's
         back, side = -(v * U).sum(1), np.abs(v[:, 0] * U[:, 1] - v[:, 1] * U[:, 0])
-        ok &= ~behind | (side < 27) | (back < 14)
+        wide = P3 & (np.hypot(back, side) < 60) & (side < 55)   # par 3 boxes fan out around the green
+        near_in_line = (side < 20) & (back < 70) if tags.get('found') else (side < 27) | (back < 14) | wide
+        ok &= ~behind | near_in_line
         if ref:
             hit = np.array([h['n'] in ref[0] for h in hl])
             ok |= hit & (off < 150) & (along < 0.7 * ln)
@@ -308,12 +313,39 @@ def length_from(C, h, p):
 # boxes on the hole. Few boxes means one box holds several sets of markers. Fitted on OSM distance tags (half 0 of
 # data/dev_cards.json), checked on the other half.
 BACK = {1: 0.8, 2: 0.7, 3: 0.5, 4: 0.3}
+LENGTHS = {3: (80, 255), 4: (240, 500), 5: (430, 660)}          # plausible yards from the back tee, by par
 
 
 def tee_spots(C, h):
     """[(tee index or None, (x, y))], longest first. Boxes are taken at their centre, except the rearmost: see BACK.
-    A drawn line that starts behind every box marks a back tee nobody outlined, or the back of a long box."""
-    ts = sorted(h['tees'], key=lambda t: -length_from(C, h, C.tc[t]))
+    A drawn line that starts behind every box marks a back tee nobody outlined, or the back of a long box.
+    Boxes from the photo finder are added around the drawn ones and never change where those are measured from."""
+    drawn = [t for t in h['tees'] if not C.T[t][2].get('found')]
+    if not drawn or len(drawn) == len(h['tees']):
+        return _spots(C, h, h['tees'])
+    out = _spots(C, h, drawn)
+    for t in h['tees']:
+        if t not in drawn:
+            # the finder has the box that the line start stood in for
+            out = [(k, p) for k, p in out if k is not None or np.hypot(*(p - C.tc[t])) > 15]
+            out.append((t, C.tc[t]))
+    first = _spots(C, h, h['tees'])[0]                          # a found box at the back gets the back-marker rule too
+    if first[0] is not None and first[0] not in drawn:
+        out = [first if t == first[0] else (t, p) for t, p in out]
+    return sorted(out, key=lambda q: -length_from(C, h, np.asarray(q[1])))
+
+
+def start_is_tee(C, h, back):
+    """Can the start of a drawn line stand in for a missing back tee? Not when it is far behind the last box, on
+    another green (a line drawn from the walk), or makes the hole longer than its par allows."""
+    s = shapely.Point(start_of(h))
+    if back > 110 or length_from(C, h, start_of(h)) / YD > LENGTHS.get(h.get('par'), (0, 660))[1]:
+        return False
+    return all(C.gp[g].distance(s) > 8 for g in range(len(C.gp)) if g != h['g'])
+
+
+def _spots(C, h, tees):
+    ts = sorted(tees, key=lambda t: -length_from(C, h, C.tc[t]))
     if h.get('line') is None:
         return [(t, C.tc[t]) for t in ts]
     s = start_of(h)
@@ -330,8 +362,9 @@ def tee_spots(C, h):
         d = C.tc[k] - s
         back, side = float(d @ u), abs(float(d[0] * u[1] - d[1] * u[0]))
         if back > half + 4 and back > 8:
-            return [(None, s)] + out
-        if side < 30:
+            if start_is_tee(C, h, back):
+                return [(None, s)] + out
+        elif side < 30:
             shift = max(shift, min(back, half))
     out[0] = (k, C.tc[k] - u * shift)
     return out
@@ -474,7 +507,7 @@ def match(C, M, free_g=None, free_t=None):
     return res, full.max(0), full
 
 
-GFEATS = ['best', 'second', 'n_tees', 'area', 'range', 'fw', 'near_green', 'extra', 'nG', 'near_tee', 'fw_len', 'round']
+GFEATS = ['best', 'second', 'n_tees', 'area', 'range', 'fw', 'near_green', 'extra', 'nG', 'near_tee', 'fw_len', 'round', 'tees_per_green']
 def green_features(C, m, best, P):
     """Features for 'is this a hole's green or a practice green'."""
     n = len(C.G)
@@ -486,7 +519,7 @@ def green_features(C, m, best, P):
     for g in range(n):
         ts, p = m.get(g, ([], 0))
         col = np.sort(P[:, g])[::-1] if P is not None else [0, 0]
-        X[g] = [p, col[1] if len(col) > 1 else 0, len(ts), C.gp[g].area, 0, fw[g], min(d[g].min(), 999), n % 9, n, nt[g], best[g], good % 9]
+        X[g] = [p, col[1] if len(col) > 1 else 0, len(ts), C.gp[g].area, 0, fw[g], min(d[g].min(), 999), n % 9, n, nt[g], best[g], good % 9, len(C.T) / n]
     X[:, 4] = range_dist(C) if n else 0
     return X
 
@@ -660,7 +693,7 @@ def holes_of(C, lines, M, want_order=True):
     m, best, P = match(C, M, set(free_g), free_t)
     tn = {t: poly_number(C.T[t][2]) for t in range(len(C.T))}
     gx = green_features(C, m, best, P) if len(C.G) else None
-    hp = M['green'].predict_proba(gx)[:, 1] if gx is not None and 'green' in M else np.ones(len(C.G))
+    hp = M['green'].predict_proba(gx[:, :M['green'].n_features_in_])[:, 1] if gx is not None and 'green' in M else np.ones(len(C.G))
     gnums = {g: poly_number(C.G[g][2]) for g in free_g}
     prac, new = [], []
     for g in free_g:
@@ -738,7 +771,7 @@ def doubt_of(C, h, spots):
     if not spots:
         return 'no tee'
     y = length_from(C, h, np.asarray(spots[0][1])) / YD
-    lo, hi = {3: (80, 255), 4: (240, 500), 5: (430, 660)}.get(h['par'], (60, 700))
+    lo, hi = LENGTHS.get(h['par'], (60, 700))
     if not lo <= y <= hi:
         return 'length'
     if h['method'] == 'line' and y - h['line'].length / YD > 60:
@@ -768,19 +801,99 @@ def rows_of(cid, C, hs, prac):
     return out
 
 
-def infer(feats):
-    """Polygons only: [(class, feature_id, lon/lat shape, tags)] -> rows like holes.parquet. For greens found by our own finder."""
+def infer(feats, final=False):
+    """Polygons only: [(class, feature_id, lon/lat shape, tags)] -> rows like holes.parquet. For courses that only our
+    own finder has seen: read_found(path) gives the input. Use final=True for the hole lists that ship."""
+    feats = [f for f in feats if f[0] in CLASSES and f[2] is not None and not f[2].is_empty]
+    if not any(f[0] == 'green' for f in feats):
+        return []
     C = Course(feats)
-    hs, prac, _ = holes_of(C, [], model())
+    if not len(C.G):
+        return []
+    hs, prac, _ = holes_of(C, [], final_model() if final else model())
     return rows_of(None, C, hs, prac)
 
 
+# ---------------------------------------------------------------- outlines from the photo finder
+FOUND_SIZE = {'green': (60, 3500), 'tee': (18, 1500), 'fairway': (300, 1e9)}     # square metres
+
+
+def read_found(path, min_conf=0.0):
+    """A finder file (GeoJSON, lon/lat) -> [(class, id, shape, tags)], the shape mapper.build and Course also take.
+
+    Skips shapes the finder marked held_back (it sets that bar) and any under min_conf. Ids are 8 characters, 'x' first, made from the place, so they do
+    not depend on the order in the file. Use these same tuples for the mapper so greens[].i matches.
+    """
+    j = json.load(open(path))
+    out, seen = [], set()
+    if j.get('held_back'):
+        return out
+    for f in j.get('features', []):
+        p = f.get('properties') or {}
+        k = p.get('class', 'green' if 'green_id' in p else None)
+        if k == 'water':
+            k = 'water_hazard'
+        if k not in CLASSES or p.get('held_back') or float(p.get('confidence') or 1) < min_conf or not f.get('geometry'):
+            continue
+        g = shapely.make_valid(shapely.geometry.shape(f['geometry']))
+        for q in getattr(g, 'geoms', [g]):
+            if q.geom_type != 'Polygon' or q.is_empty:
+                continue
+            i = 'x' + hashlib.sha1(f'{k} {q.centroid.x:.5f} {q.centroid.y:.5f}'.encode()).hexdigest()[:7]
+            if i not in seen:
+                seen.add(i)
+                out.append((k, i, q, {'found': 1, 'confidence': p.get('confidence')}))
+    return out
+
+
+def merge_found(drawn, found):
+    """Drawn outlines plus what only the finder saw. A drawn outline is never moved, changed or dropped.
+
+    Both are [(class, id, lon/lat shape, tags)]. A found shape is left out when it is the wrong size, when it covers a
+    drawn one of its class (or its centre is within 6 m of one: a tee; 15 m: a green), when it repeats an earlier found
+    one, and, for tees, when it lies on a green.
+    """
+    drawn = list(drawn)
+    found = [f for f in found if f[0] in FOUND_SIZE]
+    if not found:
+        return drawn
+    F = Frame(found[0][2].centroid.x, found[0][2].centroid.y)
+    have = {k: [F.to(g if g.is_valid else g.buffer(0)) for c, _, g, _ in drawn if c == k and g.geom_type in ('Polygon', 'MultiPolygon')] for k in FOUND_SIZE}
+    gap = {'green': 15, 'tee': 6, 'fairway': 0}
+    out = []
+    for k in ('green', 'fairway', 'tee'):
+        for f in sorted((f for f in found if f[0] == k), key=lambda f: -((f[3] or {}).get('confidence') or 1)):
+            g = F.to(f[2] if f[2].is_valid else f[2].buffer(0))
+            lo, hi = FOUND_SIZE[k]
+            if not lo <= g.area <= hi:
+                continue
+            old = np.array(have[k], object)
+            if len(old):
+                over = shapely.area(shapely.intersection(old, g)) / np.minimum(shapely.area(old), g.area).clip(1)
+                if over.max() > 0.2 or (shapely.distance(shapely.centroid(old), g.centroid) < gap[k]).any():
+                    continue
+            if k == 'tee' and have['green'] and shapely.area(shapely.intersection(np.array(have['green'], object), g)).max() > 0.3 * g.area:
+                continue
+            have[k].append(g)
+            out.append((f[0], f[1], f[2], {**(f[3] or {}), 'found': 1}))
+    return drawn + out
+
+
 _M = None
-def model():
+def model(path=None):
+    """Load a fit once per process; a path replaces whatever is loaded."""
     global _M
-    if _M is None:
-        _M = pickle.load(open(MODEL, 'rb'))
+    if path or _M is None:
+        _M = pickle.load(open(path or MODEL, 'rb'))
     return _M
+
+
+_final = None
+def final_model():
+    global _final
+    if _final is None:
+        _final = pickle.load(open(FINAL, 'rb'))
+    return _final
 
 
 # ---------------------------------------------------------------- into the app's course file
@@ -882,9 +995,10 @@ def load():
     return {i: (lo, la, F[i], L[i], s) for i, lo, la, s in zip(ids, cs['lon'].to_pylist(), cs['lat'].to_pylist(), sets) if i in F}
 
 
-def open_up(rec, hide=False):
+def open_up(rec, hide=False, found=None):
     lo, la, fs, ls, _ = rec
-    C = Course([(k, i, shapely.from_wkb(g), {} if hide else json.loads(s or '{}')) for k, i, g, s in fs], lo, la)
+    fs = [(k, i, shapely.from_wkb(g), {} if hide else json.loads(s or '{}')) for k, i, g, s in fs]
+    C = Course(merge_found(fs, found) if found else fs, lo, la)
     return C, [(o, shapely.from_wkb(g), json.loads(s or '{}')) for o, g, s in ls]
 
 
@@ -971,7 +1085,7 @@ def _greens(a):
     return res
 
 
-def pool(fn, jobs, n=2):
+def pool(fn, jobs, n=int(os.environ.get('WORKERS', 2))):
     import multiprocessing as mp
     tour(np.ones((3, 3)))                               # compile once, before forking
     with mp.get_context('fork').Pool(n) as p:
@@ -1031,6 +1145,61 @@ def train(A):
     print('trained in', round(time.time() - t0), 's', flush=True)
 
 
+def damage(rec, seed):
+    """A copy of a course as the photo finder might see it: tees missing (none to nearly all), some fairways gone, edges off."""
+    import random
+    q = random.Random(seed)
+    lo, la, fs, ls, s = rec
+    keep = {'tee': q.uniform(0.02, 1), 'fairway': q.uniform(0.6, 1), 'green': 0.97, 'driving_range': 0}
+    f = Frame(lo, la)
+    out = []
+    for k, i, g, t in fs:
+        if q.random() > keep.get(k, 1):
+            continue
+        g = f.to(shapely.from_wkb(g)).buffer(q.choice((-1, 0, 1)))
+        if g.geom_type == 'Polygon' and not g.is_empty:
+            out.append((k, i, f.back(g).wkb, t))
+    return lo, la, out, ls, s
+
+
+def refit(A, out):
+    """Refit only the tee matcher and the practice-green check, on drawn courses plus damaged copies. The order models stay."""
+    global _M
+    old = dict(model())
+    t0 = time.time()
+    halves = [[(c, A[c]) for c in usable(A) if fold(c) in q][:900] for q in ((2, 3), (4, 5))]
+    halves = [h + [(c, damage(r, c)) for c, r in h] for h in halves]
+    pm = []
+    for h in halves:
+        q = [x for x in pool(_pairs, h, 1) if x]
+        pm.append((np.vstack([a for a, _ in q]), np.concatenate([b for _, b in q])))
+        print('pairs', pm[-1][0].shape, round(time.time() - t0), flush=True)
+    half = [boost(*p, max_iter=150) for p in pm]
+    print('half models', round(time.time() - t0), flush=True)
+    gx, gy = [], []
+    for k, h in enumerate(halves):
+        _M = {'pair': half[1 - k]}
+        more = h + [(c, damage(r, c + 'b')) for c, r in h[:len(h) // 2]]
+        for x in pool(_green_rows, more, 1):
+            if x:
+                gx.append(x[0]); gy.append(x[1])
+    M = {**old, 'pair': boost(np.vstack([p[0] for p in pm]), np.concatenate([p[1] for p in pm])),
+         'green': boost(np.vstack(gx), np.concatenate(gy), max_iter=160, max_leaf_nodes=12, min_samples_leaf=30)}
+    _M = M
+    pickle.dump(M, open(out, 'wb'))
+    print('refitted in', round(time.time() - t0), 's', flush=True)
+
+
+def _green_rows(a):
+    C0, H = truth(a[1])
+    C, _ = open_up(a[1], hide=True)
+    hit = {h['g'] for h in H if h['g'] is not None}
+    if not len(C.G) or len(H) not in (9, 18, 27, 36):
+        return None
+    m, best, P = match(C, _M)
+    return green_features(C, m, best, P), np.array([g in hit for g in range(len(C.G))])
+
+
 def _score(a):
     """Hide lines and tags, infer, compare."""
     cid, rec = a
@@ -1058,7 +1227,7 @@ def _score(a):
 
 
 def evaluate(A):
-    model()
+    model(sys.argv[2] if len(sys.argv) > 2 else None)
     t0 = time.time()
     R = list(pool(_score, [(c, A[c]) for c in usable(A) if fold(c) < 2][:1000]))
     h = [x for r in R for x in r['holes']]
@@ -1082,13 +1251,18 @@ def evaluate(A):
     return R
 
 
+FOUND = None                    # folder of finder files to merge in; set by the command line
+
+
 def _run(a):
     cid, rec = a
     try:
-        C, ln = open_up(rec)
+        p = f'{FOUND}/{cid}.geojson' if FOUND else None
+        new = read_found(p) if p and os.path.exists(p) else None
+        C, ln = open_up(rec, found=new)
         if not len(C.G) and not ln:
             return cid, [], None
-        hs, prac, _ = holes_of(C, ln, _M)
+        hs, prac, _ = holes_of(C, ln, final_model() if new else _M)
         return cid, rows_of(cid, C, hs, prac), None
     except Exception as e:
         return cid, [], f'{type(e).__name__}: {e}'
@@ -1097,6 +1271,8 @@ def _run(a):
 def run(A, out, n=2):
     import pyarrow as pa, pyarrow.parquet as pq
     model()
+    if FOUND:
+        final_model()
     t0 = time.time()
     tee = pa.struct([('feature_id', pa.string()), ('lon', pa.float64()), ('lat', pa.float64()), ('colour', pa.string())])
     sch = pa.schema([('course_id', pa.string()), ('kind', pa.string()), ('loop', pa.string()), ('loop_guessed', pa.bool_()), ('number', pa.int16()), ('par', pa.int8()),
@@ -1131,11 +1307,16 @@ def expected_greens(rows, out):
 
 
 if __name__ == '__main__':
-    what = sys.argv[1] if len(sys.argv) > 1 else 'run'
+    what = sys.argv[1] if len(sys.argv) > 1 else ''
+    if what not in ('train', 'refit', 'eval', 'run'):
+        sys.exit(__doc__)
     A = load()
     if what == 'train':
         train(A); evaluate(A)
+    elif what == 'refit':
+        refit(A, sys.argv[2])
     elif what == 'eval':
         evaluate(A)
-    else:
+    elif what == 'run':
+        FOUND = sys.argv[4] if len(sys.argv) > 4 else None
         run(A, sys.argv[2] if len(sys.argv) > 2 else f'{D}/holes.parquet', int(sys.argv[3]) if len(sys.argv) > 3 else 2)
