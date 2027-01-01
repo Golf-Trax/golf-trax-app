@@ -84,14 +84,15 @@ async function pushChanges(token: string, userId: string): Promise<void> {
       for (const ack of results) {
         const current = (await db.rounds.get(ack.id)) ?? null
         if (!current) continue
-        if (ack.invalid) {
-          // Server rejected as structurally invalid — quarantine locally so we
-          // stop re-pushing it every cycle, but keep it visible/exportable.
-          await db.rounds.update(ack.id, { dirty: 0 })
-          continue
-        }
         const snap = snapshots.get(ack.id)
         if (!snap) continue
+        if (ack.invalid) {
+          // Server rejected as structurally invalid — quarantine locally so we
+          // stop re-pushing it every cycle, but keep it visible/exportable. An
+          // edit made mid-push may have fixed it, so that stays dirty.
+          if (current.updatedAt === snap.updatedAt) await db.rounds.update(ack.id, { dirty: 0 })
+          continue
+        }
         const next = reconcilePushAck(snap, current, ack, userId)
         if (next) await db.rounds.put(next)
       }
@@ -122,9 +123,10 @@ async function pullChanges(token: string, userId: string): Promise<void> {
 
     if (data.resync) {
       // Cursor older than the tombstone TTL (§11.3): drop this account's synced
-      // rounds and restart from 0. Local-only rounds are preserved.
+      // rounds and restart from 0. Local-only rounds and rounds with unpushed
+      // edits are preserved.
       await db.transaction('rw', db.rounds, db.syncState, async () => {
-        await db.rounds.filter((r) => r.owner === userId).delete()
+        await db.rounds.filter((r) => r.owner === userId && r.dirty !== 1).delete()
         await db.syncState.put({ id: 'sync', userId, lastPulledTs: 0 })
       })
       return pullChanges(token, userId) // restart the run from the reset cursor

@@ -4,10 +4,10 @@
  */
 import { db } from './db'
 import { markCoursePlayed } from './coursesRepo'
-import type { Gender, HoleEntry, Round, RoundLength } from './types'
+import type { Gender, Round, RoundLength } from './types'
 import type { ApiCourse } from '@/api/types'
 import { findTee, formatCourseName } from '@/domain/course'
-import { buildHoles, computeTotals, deriveGir } from '@/domain/round'
+import { applyHolePatches, buildHoles, computeTotals, type HolePatch } from '@/domain/round'
 
 /**
  * Create a new draft round from a course + selected tee + round length,
@@ -69,42 +69,25 @@ export async function saveRound(round: Round): Promise<void> {
   })
 }
 
-/** Patch a single hole within a round (used by auto-save). */
-export async function updateRoundHoles(id: string, holes: HoleEntry[]): Promise<void> {
-  const totals = computeTotals(holes)
-  await db.rounds.update(id, {
-    holes,
-    totalScore: totals.totalScore,
-    totalPar: totals.totalPar,
-    updatedAt: new Date().toISOString(),
-    dirty: 1,
-  })
-}
-
 /**
- * Patch a single hole in a round (by index), re-deriving GIR and refreshing
- * totals. Works on both drafts and finalized rounds (post-round editing).
+ * Patch holes within a round, re-deriving GIR and refreshing totals. Works on
+ * both drafts and finalized rounds, and never changes `status`, notes or sync
+ * bookkeeping. The read and the write share one transaction so that
+ * back-to-back calls cannot overwrite each other.
  */
-export async function updateHoleInRound(
-  id: string,
-  index: number,
-  patch: Partial<HoleEntry>,
-): Promise<void> {
-  const round = await db.rounds.get(id)
-  if (!round) throw new Error('Round not found')
-  const holes = round.holes.map((h, i) => {
-    if (i !== index) return h
-    const merged: HoleEntry = { ...h, ...patch }
-    merged.gir = deriveGir(merged.par, merged.score, merged.putts)
-    return merged
-  })
-  const totals = computeTotals(holes)
-  await db.rounds.update(id, {
-    holes,
-    totalScore: totals.totalScore,
-    totalPar: totals.totalPar,
-    updatedAt: new Date().toISOString(),
-    dirty: 1,
+export async function updateHolesInRound(id: string, patches: HolePatch[]): Promise<void> {
+  await db.transaction('rw', db.rounds, async () => {
+    const round = await db.rounds.get(id)
+    if (!round) throw new Error('Round not found')
+    const holes = applyHolePatches(round.holes, patches)
+    const totals = computeTotals(holes)
+    await db.rounds.update(id, {
+      holes,
+      totalScore: totals.totalScore,
+      totalPar: totals.totalPar,
+      updatedAt: new Date().toISOString(),
+      dirty: 1,
+    })
   })
 }
 
@@ -145,15 +128,18 @@ export async function hasAnyRound(): Promise<boolean> {
 
 /** Finalize a draft: mark complete, refresh totals, stamp the course as played. */
 export async function finalizeRound(id: string): Promise<void> {
-  const round = await db.rounds.get(id)
-  if (!round) throw new Error('Round not found')
-  const totals = computeTotals(round.holes)
-  await db.rounds.update(id, {
-    status: 'complete',
-    totalScore: totals.totalScore,
-    totalPar: totals.totalPar,
-    updatedAt: new Date().toISOString(),
-    dirty: 1,
+  const round = await db.transaction('rw', db.rounds, async () => {
+    const current = await db.rounds.get(id)
+    if (!current) throw new Error('Round not found')
+    const totals = computeTotals(current.holes)
+    await db.rounds.update(id, {
+      status: 'complete',
+      totalScore: totals.totalScore,
+      totalPar: totals.totalPar,
+      updatedAt: new Date().toISOString(),
+      dirty: 1,
+    })
+    return current
   })
   await markCoursePlayed(round.courseId, new Date(round.date))
 }

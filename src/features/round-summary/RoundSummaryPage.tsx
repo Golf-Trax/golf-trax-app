@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { useLiveQuery } from 'dexie-react-hooks'
-import { getRound, finalizeRound, updateHoleInRound } from '@/db/roundsRepo'
+import { finalizeRound } from '@/db/roundsRepo'
+import { useActiveRound } from '@/store/activeRound'
 import { triggerSync } from '@/sync/controller'
 import { trackEvent } from '@/analytics/gtag'
 import { computeTotals, ROUND_LENGTH_LABEL } from '@/domain/round'
@@ -25,7 +25,10 @@ const ShareSheet = lazy(() =>
 export function RoundSummaryPage() {
   const navigate = useNavigate()
   const { roundId } = useParams<{ roundId: string }>()
-  const round = useLiveQuery(() => (roundId ? getRound(roundId) : undefined), [roundId])
+  // Same in-memory copy as the entry screen, so hole edits show instantly and
+  // the two screens can never disagree.
+  const { load, patchHole, ...active } = useActiveRound()
+  const round = active.roundId === roundId ? active.round : null
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [editIndex, setEditIndex] = useState<number | null>(null)
@@ -34,10 +37,12 @@ export function RoundSummaryPage() {
   const [justSaved, setJustSaved] = useState(false)
   const [shareOpen, setShareOpen] = useState(false)
 
-  const [loaded, setLoaded] = useState(false)
   useEffect(() => {
-    if (round !== undefined) setLoaded(true)
-  }, [round])
+    if (roundId) void load(roundId)
+  }, [roundId, load])
+
+  const loading =
+    !!roundId && (active.roundId !== roundId || active.status === 'loading')
 
   const shareable = round ? isShareable(round) : false
 
@@ -51,7 +56,7 @@ export function RoundSummaryPage() {
     if (shareable) void import('@/features/share/ShareSheet')
   }, [shareable])
 
-  if (!loaded) {
+  if (loading) {
     return (
       <div className="flex min-h-screen items-center justify-center gap-2 text-slate-500">
         <SpinnerIcon className="h-6 w-6" aria-hidden />
@@ -224,7 +229,11 @@ export function RoundSummaryPage() {
         </section>
 
         <section aria-label="Notes">
-          <NotesField roundId={round.id} initialNotes={round.notes ?? ''} />
+          <NotesField
+            key={round.id}
+            roundId={round.id}
+            initialNotes={round.notes ?? ''}
+          />
         </section>
       </div>
 
@@ -289,7 +298,7 @@ export function RoundSummaryPage() {
         <HoleEditSheet
           hole={round.holes[editIndex]}
           index={editIndex}
-          onChange={(patch) => void updateHoleInRound(round.id, editIndex, patch)}
+          onChange={(patch) => patchHole(editIndex, patch)}
           onClose={() => setEditIndex(null)}
         />
       )}
