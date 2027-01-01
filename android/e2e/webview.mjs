@@ -3,6 +3,12 @@
 
 export const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
 
+const NO_ANSWER_MS = 10_000
+const STUCK_MS = 5_000
+
+class NoAnswer extends Error {}
+class PageStuck extends Error {}
+
 export async function until(what, check, timeoutMs = 30_000) {
   const end = Date.now() + timeoutMs
   let last
@@ -12,6 +18,7 @@ export async function until(what, check, timeoutMs = 30_000) {
       if (value) return value
       last = undefined
     } catch (err) {
+      if (err instanceof PageStuck) throw err
       last = err
     }
     if (Date.now() > end) throw new Error(`Timed out waiting for ${what}`, { cause: last })
@@ -20,34 +27,64 @@ export async function until(what, check, timeoutMs = 30_000) {
 }
 
 export class Page {
+  #port
   #socket
   #next = 1
   #waiting = new Map()
 
   /** Attach to the app's page behind a DevTools port. */
   static async attach(port) {
+    const page = new Page()
+    page.#port = port
+    await page.#connect()
+    return page
+  }
+
+  async #connect() {
+    const port = this.#port
     const target = await until('a page to drive', async () => {
       const res = await fetch(`http://127.0.0.1:${port}/json`, { signal: AbortSignal.timeout(5000) })
       return (await res.json()).find((t) => t.type === 'page' && /^https?:\/\/localhost/.test(t.url))
     }, 90_000)
-    const page = new Page()
-    page.#socket = new WebSocket(target.webSocketDebuggerUrl)
-    page.#socket.onmessage = ({ data }) => {
+    this.#socket = new WebSocket(target.webSocketDebuggerUrl)
+    this.#socket.onmessage = ({ data }) => {
       const { id, result, error } = JSON.parse(data)
-      const call = page.#waiting.get(id)
-      page.#waiting.delete(id)
+      const call = this.#waiting.get(id)
+      this.#waiting.delete(id)
       if (error) call?.reject(new Error(error.message))
       else call?.resolve(result)
     }
-    page.#socket.onclose = () => {
-      for (const call of page.#waiting.values()) call.reject(new Error('The page went away'))
-      page.#waiting.clear()
+    this.#socket.onclose = () => {
+      for (const call of this.#waiting.values()) call.reject(new Error('The page went away'))
+      this.#waiting.clear()
     }
     await new Promise((resolve, reject) => {
-      page.#socket.onopen = resolve
-      page.#socket.onerror = () => reject(new Error('Could not attach to the page'))
+      this.#socket.onopen = resolve
+      this.#socket.onerror = () => reject(new Error('Could not attach to the page'))
     })
-    return page
+  }
+
+  /**
+   * A web view that is still starting can leave a DevTools connection dead for good while
+   * the page itself is fine. A new connection tells the two apart: the page says how long
+   * its longest task took, and a page that was really stuck fails the test.
+   */
+  async #reconnect() {
+    this.#socket.onclose = null
+    this.#socket.close()
+    await this.#connect()
+    const longest = await this.#evaluate(
+      () =>
+        new Promise((done) => {
+          let most = 0
+          new PerformanceObserver((list) => {
+            for (const e of list.getEntries()) most = Math.max(most, e.duration)
+          }).observe({ type: 'longtask', buffered: true })
+          setTimeout(() => done(Math.round(most)), 500)
+        }),
+    )
+    console.log(`The DevTools connection had died. On a new one the page answers; its longest task took ${longest} ms`)
+    if (longest >= STUCK_MS) throw new PageStuck(`The page was stuck for ${longest} ms`)
   }
 
   close() {
@@ -57,11 +94,10 @@ export class Page {
   #send(method, params = {}) {
     const id = this.#next++
     return new Promise((resolve, reject) => {
-      // A page behind another app's screen may not answer at all.
       const timer = setTimeout(() => {
         this.#waiting.delete(id)
-        reject(new Error(`The page did not answer ${method}`))
-      }, 20_000)
+        reject(new NoAnswer(`The page did not answer ${method}`))
+      }, NO_ANSWER_MS)
       const settle = (how) => (value) => {
         clearTimeout(timer)
         how(value)
@@ -71,7 +107,18 @@ export class Page {
     })
   }
 
+  /** Only for functions that are safe to run twice: one may be asked again after no answer. */
   async run(fn, ...args) {
+    try {
+      return await this.#evaluate(fn, ...args)
+    } catch (err) {
+      if (!(err instanceof NoAnswer)) throw err
+      await this.#reconnect()
+      return this.#evaluate(fn, ...args)
+    }
+  }
+
+  async #evaluate(fn, ...args) {
     const { result, exceptionDetails } = await this.#send('Runtime.evaluate', {
       expression: `(${fn})(...${JSON.stringify(args)})`,
       awaitPromise: true,
