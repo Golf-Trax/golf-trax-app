@@ -1,6 +1,6 @@
 /** Downloads course-map index tiles and map files from the configured static folder. */
 import { courseMapsUrl } from '@/course-maps/config'
-import { isUsableCourseMap, type IndexRow, type RawCourseMap } from '@/domain/courseMap'
+import { isUsableCourseMap, isWithheldMap, type IndexRow, type RawCourseMap } from '@/domain/courseMap'
 
 const TIMEOUT_MS = 30_000
 
@@ -36,10 +36,17 @@ export async function fetchIndexTile(tile: string): Promise<IndexRow[] | null> {
   return json.filter(isIndexRow).map(([id, name, ...rest]) => [id, name ?? '', ...rest])
 }
 
-/** A map file, or null when it is withdrawn or in a format this build can't read. */
-export async function fetchCourseMap(id: string): Promise<RawCourseMap | null> {
+export type MapFile =
+  | { kind: 'ok'; file: RawCourseMap }
+  /** The publisher has withdrawn it: stop showing any copy we have. */
+  | { kind: 'held' }
+  /** Broken, or in a format this build can't read. */
+  | { kind: 'unreadable' }
+
+export async function fetchCourseMap(id: string): Promise<MapFile> {
   const json = await getJson(`maps/${id}.json`)
   // Listed in the index but not there: a half-finished upload, so try again later.
   if (json === null) throw new Error('Course maps: missing map file')
-  return isUsableCourseMap(json) && json.id === id ? json : null
+  if (isWithheldMap(json)) return { kind: 'held' }
+  return isUsableCourseMap(json) && json.id === id ? { kind: 'ok', file: json } : { kind: 'unreadable' }
 }

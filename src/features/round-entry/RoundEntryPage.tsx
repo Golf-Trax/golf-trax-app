@@ -100,7 +100,7 @@ export function RoundEntryPage() {
         <Stat label="S.I." value={hole.handicap} />
       </div>
 
-      <HoleMapPanel courseId={round.courseId} hole={hole} />
+      <HoleMapPanel roundId={round.id} courseId={round.courseId} hole={hole} />
 
       {/* Score entry */}
       <div className="mt-4">

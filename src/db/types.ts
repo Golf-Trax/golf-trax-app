@@ -170,6 +170,8 @@ export interface CourseMapRecord {
   file?: RawCourseMap
   /** Greens the player has pointed out for holes the map could not place. */
   picks?: GreenPicks
+  /** The same for single rounds, by round id, at clubs whose map holds several courses. */
+  roundPicks?: Record<string, GreenPicks>
   /** ISO timestamp of the last successful look-up. */
   checkedAt: string
 }

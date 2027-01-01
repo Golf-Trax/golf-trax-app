@@ -1,14 +1,22 @@
 import { test, expect, type Page } from '@playwright/test'
 import { SAMPLE_HOLLOW, serveCourseMaps } from './fixtures/courseMaps'
+import { FIXTURE_MAP, UNNUMBERED_MAP, UNNUMBERED_YARDS } from '../src/test/courseMapFixture'
 import { stubCourseDetail, stubSearch } from './fixtures/courses'
 
-async function openSetup(page: Page) {
-  await stubSearch(page, { courses: [SAMPLE_HOLLOW] })
-  await stubCourseDetail(page, SAMPLE_HOLLOW)
+async function openSetup(page: Page, course = SAMPLE_HOLLOW) {
+  await stubSearch(page, { courses: [course] })
+  await stubCourseDetail(page, course)
   await page.goto('/new')
   await page.getByRole('searchbox', { name: 'Search courses' }).fill('sample')
   await page.getByRole('button', { name: /Sample Hollow/ }).click()
   await expect(page.getByText('Select tee box')).toBeVisible()
+}
+
+/** The app starts following by itself where location is already allowed; here the tap must do it. */
+async function askForLocation(page: Page) {
+  await page.addInitScript(() => {
+    navigator.permissions.query = async () => ({ state: 'prompt' }) as PermissionStatus
+  })
 }
 
 async function startRound(page: Page) {
@@ -66,6 +74,7 @@ test.describe('Course maps', () => {
   })
 
   test('measures from the player once they share their location', async ({ page, context }) => {
+    await askForLocation(page)
     await serveCourseMaps(page)
     await openSetup(page)
     await expect(page.getByRole('link', { name: /Course map and green slopes/ })).toBeVisible()
@@ -79,6 +88,57 @@ test.describe('Course maps', () => {
     await panel.getByRole('button', { name: 'Use my location' }).click()
     await expect(panel).toContainText('From where you are, give or take 4 yd')
     await expect(panel.getByRole('button', { name: /Front/ })).toHaveText(/93.*109.*126/)
+  })
+
+  test('numbers an unnumbered map from the scorecard, and says so', async ({ page }) => {
+    await serveCourseMaps(page, UNNUMBERED_MAP, [UNNUMBERED_MAP.id, UNNUMBERED_MAP.name, -98.5, 39.5, 9])
+    const white = SAMPLE_HOLLOW.tees.male[0]
+    const holes = UNNUMBERED_YARDS.map((y, i) => ({ par: y < 250 ? 3 : y < 470 ? 4 : 5, yardage: y + 3, handicap: i + 1 }))
+    await openSetup(page, { ...SAMPLE_HOLLOW, tees: { male: [{ ...white, holes }], female: [] } })
+
+    await page.getByRole('link', { name: /Course map and green slopes/ }).click()
+    await expect(page.getByRole('button', { name: 'Hole 7*' })).toBeVisible()
+    await expect(page.getByText(/We worked out this number/)).toBeVisible()
+    await page.getByRole('button', { name: 'Hole 7*' }).click()
+    await expect(page.getByRole('heading', { name: /Hole 7\*/ })).toBeFocused()
+    await page.getByRole('button', { name: 'Back' }).click()
+
+    await startRound(page)
+    const panel = page.getByRole('region', { name: 'Hole map' })
+    await expect(panel).toContainText('We worked out this hole’s number')
+    await expect(panel.getByRole('button', { name: /Front/ })).toHaveText(/380/)
+
+    // The player's own choice wins, and the note goes.
+    await panel.getByRole('button', { name: /Front/ }).click()
+    await panel.getByRole('button', { name: 'Wrong green? Change it' }).click()
+    await panel.getByText('Pick from a list').click()
+    await panel.getByRole('button', { name: 'Hole 4*' }).click()
+    await expect(panel.getByRole('img', { name: 'Slopes on green 1' })).toBeVisible()
+    await expect(panel).not.toContainText('We worked out')
+  })
+
+  test('falls back to the tee while the fix is poor', async ({ page, context }) => {
+    await askForLocation(page)
+    await serveCourseMaps(page)
+    await openSetup(page)
+    await expect(page.getByRole('link', { name: /Course map and green slopes/ })).toBeVisible()
+    await startRound(page)
+    const panel = page.getByRole('region', { name: 'Hole map' })
+    await expect(panel).toContainText('From the tee.')
+    await context.grantPermissions(['geolocation'])
+    await context.setGeolocation({ latitude: 39.5009372, longitude: -98.5017567, accuracy: 80 })
+    await panel.getByRole('button', { name: 'Use my location' }).click()
+    await expect(panel).toContainText('From the tee. Finding a better fix…')
+    await context.setGeolocation({ latitude: 39.5009372, longitude: -98.5017567, accuracy: 8 })
+    await expect(panel).toContainText('From where you are, give or take 9 yd')
+  })
+
+  test('a broken map never gets in the way of a round', async ({ page }) => {
+    await serveCourseMaps(page, { ...FIXTURE_MAP, w: {} } as unknown as typeof FIXTURE_MAP)
+    await openSetup(page)
+    await startRound(page)
+    await expect(page.getByText('Putts')).toBeVisible()
+    await expect(page.getByRole('region', { name: 'Hole map' })).toHaveCount(0)
   })
 
   test('shows nothing when the build has no maps', async ({ page }) => {

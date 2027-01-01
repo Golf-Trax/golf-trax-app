@@ -4,11 +4,11 @@ import { ensureCourseMap, getCourseMapRecord } from '@/db/courseMapsRepo'
 import { getCachedCourse } from '@/db/coursesRepo'
 import { mapAccess } from '@/course-maps/access'
 import { areCourseMapsConfigured } from '@/course-maps/config'
-import { parseCourseMap, type CourseMap } from '@/domain/courseMap'
+import { parseCourseMap, type CourseMap, type GreenPicks } from '@/domain/courseMap'
 
 export type CourseMapState =
   | { status: 'loading' | 'none' | 'locked'; map: null }
-  | { status: 'ready'; map: CourseMap }
+  | { status: 'ready'; map: CourseMap; picks?: GreenPicks }
 
 /** A course's map from this device, fetching it in the background if we have yet to look. */
 export function useCourseMap(courseId: string | undefined): CourseMapState {
@@ -37,10 +37,16 @@ export function useCourseMap(courseId: string | undefined): CourseMapState {
   }, [open, locked, courseId])
 
   const file = record?.file
-  const map = useMemo(() => (file ? parseCourseMap(file) : null), [file])
+  const map = useMemo(() => {
+    try {
+      return file ? parseCourseMap(file) : null
+    } catch {
+      return null // stored before files were checked right through
+    }
+  }, [file])
 
   if (locked) return { status: 'locked', map: null }
-  if (map) return { status: 'ready', map }
+  if (map) return { status: 'ready', map, picks: record?.picks }
   if (!open || (record !== undefined && (record || looked))) return { status: 'none', map: null }
   return { status: 'loading', map: null }
 }

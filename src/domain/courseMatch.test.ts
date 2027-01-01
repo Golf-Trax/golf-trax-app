@@ -53,6 +53,16 @@ describe('matchCourse', () => {
     expect(match('Oak Hill', 'Black', [row('', 0.5)])).toBe('none')
   })
 
+  it('wants an unnamed map to have most of the card’s greens', () => {
+    const kind = (greens: number, holes?: number) =>
+      matchCourse({ clubName: 'Oak Hill', courseName: 'Oak Hill', at, holes }, [row('', 0.58, greens)]).kind
+    expect(kind(2, 18)).toBe('none')
+    expect(kind(9, 18)).toBe('none')
+    expect(kind(9, 9)).toBe('match')
+    expect(kind(17, 18)).toBe('match')
+    expect(kind(2)).toBe('none')
+  })
+
   it('matches nothing against nothing', () => {
     expect(match('Oak Hill', 'Oak Hill', [])).toBe('none')
   })

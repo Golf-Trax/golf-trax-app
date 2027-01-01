@@ -1,6 +1,6 @@
 import { useMemo, useRef } from 'react'
 import type { CourseMap, MapGreen, Pt } from '@/domain/courseMap'
-import { greenLetter } from './greenLabel'
+import { greenLetter, holeNumberText, holesOn } from './greenLabel'
 
 interface CourseOverviewProps {
   map: CourseMap
@@ -58,8 +58,8 @@ export function CourseOverview({ map, selected, onSelect, here }: CourseOverview
     [map],
   )
   const tags = map.greens.map((g) => {
-    const numbers = map.holes.filter((h) => h.green === g.index && h.number !== null)
-    return numbers.length ? numbers.map((h) => h.number).join('/') : greenLetter(g)
+    const holes = holesOn(map, g)
+    return holes.length ? holes.map(holeNumberText).join('/') : greenLetter(g)
   })
   const { text } = view
 

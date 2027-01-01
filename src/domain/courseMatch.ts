@@ -111,8 +111,17 @@ function looksLikeNeighbour(clubName: string, courseName: string, mapName: strin
   return ours.some((w) => !has(theirs, w)) && theirs.some((w) => !has(ours, w))
 }
 
+/** An unnamed map is only believable when it has most of the greens the card calls for. */
+const enoughGreens = (greens: number, cardHoles: number | undefined) => greens >= 0.7 * (cardHoles || 9)
+
 export function matchCourse(
-  course: { clubName: string; courseName: string; at: Coords },
+  course: {
+    clubName: string
+    courseName: string
+    at: Coords
+    /** Greens the scorecard needs: 9 or 18. Unknown counts as 9. */
+    holes?: number
+  },
   rows: IndexRow[],
 ): MatchResult {
   const near = rows
@@ -129,7 +138,13 @@ export function matchCourse(
       closest.row[4] < WHOLE_CLUB_GREENS &&
       words(`${course.clubName} ${course.courseName}`).some((w) => SEVERAL.has(w))
     const namedRival = near.some((c) => c.fit >= GOOD_NAME)
-    if (closest.metres <= UNNAMED_METRES && alone && !oneOfSeveral && !namedRival) {
+    if (
+      closest.metres <= UNNAMED_METRES &&
+      enoughGreens(closest.row[4], course.holes) &&
+      alone &&
+      !oneOfSeveral &&
+      !namedRival
+    ) {
       return { kind: 'match', row: closest.row }
     }
   }

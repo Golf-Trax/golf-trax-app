@@ -30,6 +30,8 @@ export interface RawGreen {
   r: number
   /** Set when the outline does not look like this green (held back). */
   d?: string
+  /** 1 on a practice green. */
+  practice?: number
 }
 
 export interface RawShape {
@@ -39,6 +41,8 @@ export interface RawShape {
 
 export interface RawHole {
   n: number | null
+  /** How the hole was found; absent = drawn on the map. 'inferred' = from the layout alone. */
+  m?: string
   loop?: string
   par?: number
   /** Index into `greens`. */
@@ -90,11 +94,14 @@ export interface MapGreen {
   steepSlope: number
   /** True when the outline is doubtful: draw it, but give no slopes or yardages. */
   heldBack: boolean
+  practice: boolean
   raw: RawGreen['g']
 }
 
 export interface MapHole {
   number: number | null
+  /** The number is worked out, not drawn on the map by someone who knows the course. */
+  worked?: boolean
   loop?: string
   par?: number
   green: number
@@ -135,20 +142,49 @@ function isRawGreen(v: unknown): v is RawGreen {
   )
 }
 
-/** Whether a downloaded value is a map file this build can read and may show. */
+/** Every number that reaches the screen is a real one. */
+function isSound(map: CourseMap): boolean {
+  const ok = (ps: Pt[]) => ps.every((p) => isNum(p.x) && isNum(p.y))
+  return (
+    map.greens.every((g) => ok(g.ring) && typeof g.id === 'string') &&
+    map.holes.every(
+      (h) => (h.number === null || isNum(h.number)) && ok(h.tees) && ok(h.line),
+    ) &&
+    [map.fairways, map.bunkers, map.tees, map.water].every((layer) => layer.every(ok))
+  )
+}
+
+/**
+ * Whether a downloaded value is a map file this build can read and may show. Reads
+ * it right through, heights included, so nothing that passes can fail while drawing.
+ */
 export function isUsableCourseMap(v: unknown): v is RawCourseMap {
   const m = v as RawCourseMap | null
-  return (
-    !!m &&
-    typeof m === 'object' &&
-    m.v === 1 &&
-    typeof m.id === 'string' &&
-    isNums(m.o, 3) &&
-    !m.held &&
-    Array.isArray(m.greens) &&
-    m.greens.length > 0 &&
-    m.greens.every(isRawGreen)
-  )
+  if (
+    !m ||
+    typeof m !== 'object' ||
+    m.v !== 1 ||
+    typeof m.id !== 'string' ||
+    !isNums(m.o, 3) ||
+    m.held ||
+    !Array.isArray(m.greens) ||
+    m.greens.length === 0 ||
+    !m.greens.every(isRawGreen)
+  ) {
+    return false
+  }
+  try {
+    const map = parseCourseMap(m)
+    map.greens.forEach((g) => decodeHeights(g.raw))
+    return isSound(map)
+  } catch {
+    return false
+  }
+}
+
+/** Whether the publisher has withdrawn this map, as opposed to a file we can't read. */
+export function isWithheldMap(v: unknown): boolean {
+  return !!v && typeof v === 'object' && !!(v as RawCourseMap).held
 }
 
 function points(flat: number[]): Pt[] {
@@ -176,12 +212,14 @@ export function parseCourseMap(raw: RawCourseMap): CourseMap {
       typicalSlope: g.s[0],
       steepSlope: g.s[1],
       heldBack: g.d !== undefined,
+      practice: !!g.practice,
       raw: g.g,
     })),
     holes: (raw.holes ?? [])
       .filter((h) => raw.greens[h.g] !== undefined)
       .map((h) => ({
         number: h.n,
+        ...(h.n !== null && h.m === 'inferred' ? { worked: true } : {}),
         loop: h.loop,
         par: h.par,
         green: h.g,
@@ -464,9 +502,11 @@ export function allTeeYards(map: CourseMap, hole: MapHole): TeeYards[] {
     .sort((a, b) => b.middle - a.middle)
 }
 
-/** The tee whose length is closest to the scorecard's. */
+/** The tee whose length is closest to the scorecard's; the longest when the card gives none. */
 export function teeForCard(map: CourseMap, hole: MapHole, cardYards: number): TeeYards | null {
-  return allTeeYards(map, hole).reduce<TeeYards | null>(
+  const tees = allTeeYards(map, hole)
+  if (!(cardYards > 0)) return tees[0] ?? null
+  return tees.reduce<TeeYards | null>(
     (best, t) =>
       !best || Math.abs(t.middle - cardYards) < Math.abs(best.middle - cardYards) ? t : best,
     null,
@@ -517,45 +557,79 @@ export type GreenPicks = Record<number, string>
 
 const nine = (hole: number) => Math.ceil(hole / 9)
 
+/** From this many holes without a number, another course or nine may be hiding among them. */
+const UNNUMBERED_COURSE = 8
+
 /**
- * The green for a scorecard hole, or null when the map does not say for certain.
+ * Whether the drawn numbers leave open which course or nine a card means: several
+ * loops, numbers running past 18, or a course's worth of holes without numbers.
+ */
+export function hasSeveralLoops(map: CourseMap): boolean {
+  const drawn = map.holes.filter((h) => h.number !== null && !h.worked)
+  const bare = map.holes.filter(
+    (h) => h.number === null && !map.greens[h.green].practice && (h.tees.length || h.line.length),
+  )
+  return (
+    drawn.length > 0 &&
+    (drawn.some((h) => h.number! > 18) ||
+      bare.length >= UNNUMBERED_COURSE ||
+      new Set(drawn.map((h) => `${h.loop} ${nine(h.number!)}`)).size >
+        new Set(drawn.map((h) => nine(h.number!))).size)
+  )
+}
+
+export interface FoundHole {
+  green: MapGreen
+  hole: MapHole | null
+  /** Where the answer comes from: the player, the map, or our own working. */
+  by: 'player' | 'map' | 'worked'
+}
+
+/**
+ * The green for a scorecard hole, or null when there is no safe answer.
  * A player's own pick wins. At courses with several loops, one pick settles the
- * loop for the rest of that nine (scorecard hole 11 may be "Blue 2").
+ * loop for the rest of that nine (scorecard hole 11 may be "Blue 2", or 20 where
+ * the holes are numbered on to 27). Otherwise a hole worked out from the scorecard
+ * (holeNumbering.ts) fills in what the drawn numbers leave open.
  */
 export function findHole(
   map: CourseMap,
   holeNumber: number,
   picks: GreenPicks = {},
-): { green: MapGreen; hole: MapHole | null } | null {
+): FoundHole | null {
+  const onCard = ((holeNumber - 1) % 9) + 1
   const holeAt = (green: MapGreen, n: number) => {
     const at = map.holes.filter((h) => h.green === green.index)
     return (
       at.find((h) => h.number === n) ??
-      at.find((h) => h.number === ((n - 1) % 9) + 1) ??
+      at.find((h) => h.number !== null && (h.number - n) % 9 === 0) ??
       (at.length === 1 ? at[0] : null)
     )
   }
   const picked = map.greens.find((g) => g.id === picks[holeNumber])
-  if (picked) return { green: picked, hole: holeAt(picked, holeNumber) }
+  if (picked) return { green: picked, hole: holeAt(picked, holeNumber), by: 'player' }
 
-  const only = (list: MapHole[]) =>
-    list.length === 1 ? { green: map.greens[list[0].green], hole: list[0] } : null
-  const numbered = map.holes.filter((h) => h.number === holeNumber)
+  const only = (list: MapHole[]): FoundHole | null =>
+    list.length === 1
+      ? { green: map.greens[list[0].green], hole: list[0], by: list[0].worked ? 'worked' : 'map' }
+      : null
+  const drawn = map.holes.filter((h) => h.number !== null && !h.worked)
   for (const [n, id] of Object.entries(picks)) {
     if (nine(Number(n)) !== nine(holeNumber)) continue
     const green = map.greens.find((g) => g.id === id)
-    const loop = green && holeAt(green, Number(n))?.loop
-    if (loop === undefined) continue
-    const inLoop = map.holes.filter((h) => h.loop === loop)
+    const settled = green && holeAt(green, Number(n))
+    if (!settled || settled.worked || settled.number === null) continue
+    const ahead = settled.number - Number(n)
+    const inLoop = drawn.filter((h) => h.loop === settled.loop)
     return (
+      (ahead % 9 === 0 ? only(inLoop.filter((h) => h.number === holeNumber + ahead)) : null) ??
       only(inLoop.filter((h) => h.number === holeNumber)) ??
-      only(inLoop.filter((h) => h.number === ((holeNumber - 1) % 9) + 1))
+      only(inLoop.filter((h) => h.number === onCard))
     )
   }
-  // Another loop with holes in this nine could be the one being played, even if
-  // its own hole of this number is missing from the map.
-  const rival = map.holes.some(
-    (h) => h.number !== null && nine(h.number) === nine(holeNumber) && h.loop !== numbered[0]?.loop,
-  )
-  return rival ? null : only(numbered)
+  const numbered = drawn.filter((h) => h.number === holeNumber)
+  // Another loop could be the one being played, even if its own hole of this
+  // number is missing from the map.
+  const sure = numbered.length > 0 && !hasSeveralLoops(map)
+  return sure ? only(numbered) : only(map.holes.filter((h) => h.worked && h.number === holeNumber))
 }

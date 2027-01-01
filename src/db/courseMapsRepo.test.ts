@@ -10,7 +10,7 @@ vi.mock('@/course-maps/config', () => ({
 }))
 
 import { GolfTraxDB, db } from './db'
-import { ensureCourseMap, getCourseMapRecord, saveGreenPick } from './courseMapsRepo'
+import { ensureCourseMap, getCourseMapRecord, picksFor, saveGreenPick } from './courseMapsRepo'
 
 const course: ApiCourse = {
   id: 'abc',
@@ -81,12 +81,40 @@ describe('ensureCourseMap', () => {
     expect(await getCourseMapRecord('abc')).toMatchObject({ file: { name: 'Renamed' }, picks: { 3: 'g3' } })
   })
 
-  it('drops a map that has since been withheld', async () => {
-    serve(ONLINE)
-    await ensureCourseMap(course, NOW)
-    serve({ ...ONLINE, 'maps/made-up-1.json': { ...FIXTURE_MAP, held: 'outlines do not fit the survey' } })
-    await ensureCourseMap(course, NOW + 31 * DAY)
-    expect((await getCourseMapRecord('abc'))?.file).toBeUndefined()
+  it('drops a map that has since been withheld, still listed or not, but keeps the picks', async () => {
+    const withheld = { ...FIXTURE_MAP, held: 'outlines do not fit the survey' }
+    for (const index of [[FIXTURE_ROW], []]) {
+      await db.courseMaps.clear()
+      serve(ONLINE)
+      await ensureCourseMap(course, NOW)
+      await saveGreenPick('abc', 3, 'g3')
+      serve({ 'idx/39_-99.json': index, 'maps/made-up-1.json': withheld })
+      await ensureCourseMap(course, NOW + 31 * DAY)
+      const record = await getCourseMapRecord('abc')
+      expect(record?.file).toBeUndefined()
+      expect(record?.picks).toEqual({ 3: 'g3' })
+    }
+  })
+
+  it('keeps the map and picks through anything but a withdrawal', async () => {
+    const twin = ['twin', FIXTURE_ROW[1], -98.5, 39.502, 3]
+    const file = { 'maps/made-up-1.json': FIXTURE_MAP }
+    for (const files of [
+      file, // no index tile
+      { ...file, 'idx/39_-99.json': [] }, // no longer listed
+      { ...file, 'idx/39_-99.json': [FIXTURE_ROW, twin] }, // now ambiguous
+      { ...ONLINE, 'maps/made-up-1.json': { ...FIXTURE_MAP, v: 2 } }, // newer format
+      { ...ONLINE, 'maps/made-up-1.json': { ...FIXTURE_MAP, w: {} } }, // broken
+      { 'idx/39_-99.json': [['twin', FIXTURE_ROW[1], -98.5, 39.5, 3]], 'maps/twin.json': { v: 1, id: 'twin', held: 'x' } },
+    ]) {
+      await db.courseMaps.clear()
+      serve(ONLINE)
+      await ensureCourseMap(course, NOW)
+      await saveGreenPick('abc', 3, 'g3')
+      serve(files)
+      await ensureCourseMap(course, NOW + 31 * DAY)
+      expect(await getCourseMapRecord('abc')).toMatchObject({ file: { id: 'made-up-1' }, picks: { 3: 'g3' } })
+    }
   })
 
   it('skips courses without coordinates', async () => {
@@ -94,6 +122,17 @@ describe('ensureCourseMap', () => {
     await ensureCourseMap({ ...course, location: { ...course.location, latitude: 0, longitude: 0 } }, NOW)
     expect(fetched).not.toHaveBeenCalled()
   })
+})
+
+it('keeps choices made for one round apart, for the last few rounds', async () => {
+  await db.courseMaps.put({ id: 'abc', checkedAt: 'x', picks: { 1: 'g1', 2: 'g2' } })
+  for (const r of ['r1', 'r2', 'r3', 'r4', 'r5', 'r6']) await saveGreenPick('abc', 1, `${r}-green`, r)
+  await saveGreenPick('abc', 3, 'g3', 'r6')
+  const record = (await getCourseMapRecord('abc'))!
+  expect(picksFor(record, 'r6')).toEqual({ 1: 'r6-green', 2: 'g2', 3: 'g3' })
+  expect(picksFor(record, 'r1')).toEqual({ 1: 'g1', 2: 'g2' })
+  expect(picksFor(record)).toEqual({ 1: 'g1', 2: 'g2' })
+  expect(Object.keys(record.roundPicks!)).toHaveLength(5)
 })
 
 it('adds the map table to an existing v4 database without losing anything', async () => {

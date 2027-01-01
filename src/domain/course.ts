@@ -84,3 +84,16 @@ export function courseSummary(course: ApiCourse): { holes: number; par: number }
   if (!first) return null
   return { holes: first.number_of_holes, par: first.par_total }
 }
+
+/**
+ * How many different greens the card calls for, or undefined without tee data.
+ * A nine played twice is often carded as 18 holes with the same pars both times.
+ */
+export function cardGreens(course: ApiCourse): number | undefined {
+  const holes = [...(course.tees?.male ?? []), ...(course.tees?.female ?? [])]
+    .map((t) => t.holes ?? [])
+    .reduce((a, b) => (b.length > a.length ? b : a), [])
+  if (!holes.length) return undefined
+  const twice = holes.length === 18 && holes.every((h, i) => h.par === holes[i % 9].par)
+  return twice ? 9 : holes.length
+}

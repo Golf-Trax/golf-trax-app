@@ -1,11 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-
-export interface LivePosition {
-  lat: number
-  lng: number
-  /** Radius in metres the phone is fairly sure of. */
-  accuracy: number
-}
+import { followPosition, type LivePosition } from './followPosition'
 
 export type LivePositionStatus = 'unsupported' | 'off' | 'waiting' | 'on' | 'denied'
 
@@ -14,6 +8,7 @@ const SUPPORTED = typeof navigator !== 'undefined' && 'geolocation' in navigator
 /**
  * Follow the player's position while mounted. Never prompts by itself: it starts
  * on `start()`, or straight away when location was already allowed for the app.
+ * Old fixes are dropped rather than shown (see followPosition.ts).
  */
 export function useLivePosition(): {
   status: LivePositionStatus
@@ -41,24 +36,16 @@ export function useLivePosition(): {
   useEffect(() => {
     if (!watching) return
     setStatus('waiting')
-    const id = navigator.geolocation.watchPosition(
-      ({ coords }) => {
-        setPosition({ lat: coords.latitude, lng: coords.longitude, accuracy: coords.accuracy })
-        setStatus('on')
+    return followPosition(navigator.geolocation, document, {
+      onPosition: (p) => {
+        setPosition(p)
+        setStatus(p ? 'on' : 'waiting')
       },
-      (err) => {
-        // An old fix would give wrong yardages as the player walks on.
-        setPosition(null)
-        if (err.code === err.PERMISSION_DENIED) {
-          setStatus('denied')
-          setWatching(false)
-        } else {
-          setStatus('waiting')
-        }
+      onDenied: () => {
+        setStatus('denied')
+        setWatching(false)
       },
-      { enableHighAccuracy: true, maximumAge: 5_000, timeout: 20_000 },
-    )
-    return () => navigator.geolocation.clearWatch(id)
+    })
   }, [watching])
 
   const start = useCallback(() => {

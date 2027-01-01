@@ -1,9 +1,21 @@
 import { Link } from 'react-router-dom'
+import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { ChevronRightIcon, MapIcon } from '@/components/icons'
 import { useCourseMap } from './useCourseMap'
 
-/** Opens a course's map. Renders nothing until a map is on this device. */
-export function CourseMapLink({ courseId }: { courseId: string }) {
+/**
+ * Opens a course's map. Renders nothing until a map is on this device, or if the
+ * map is at fault: it must never stop a round from being set up.
+ */
+export function CourseMapLink(props: { courseId: string }) {
+  return (
+    <ErrorBoundary fallback={null}>
+      <StoredMapLink {...props} />
+    </ErrorBoundary>
+  )
+}
+
+function StoredMapLink({ courseId }: { courseId: string }) {
   const { status } = useCourseMap(courseId)
   if (status !== 'ready') return null
   return (

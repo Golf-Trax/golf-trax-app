@@ -3,39 +3,36 @@ import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { ChevronRightIcon } from '@/components/icons'
 import { mapAccess } from '@/course-maps/access'
 import { areCourseMapsConfigured } from '@/course-maps/config'
-import { ensureCourseMap, getCourseMapRecord, saveGreenPick } from '@/db/courseMapsRepo'
+import { ensureCourseMap, getCourseMapRecord, picksFor, saveGreenPick } from '@/db/courseMapsRepo'
 import { getCachedCourse } from '@/db/coursesRepo'
 import type { HoleEntry } from '@/db/types'
 import {
   approachDirection,
-  disagreesWithCard,
   findHole,
-  greenYards,
   parseCourseMap,
-  teeForCard,
   toLocal,
-  toYards,
   type CourseMap,
   type GreenPicks,
-  type GreenYards,
   type MapGreen,
   type Pt,
 } from '@/domain/courseMap'
 import { rulesPxPerMetre } from '@/domain/rulesScale'
 import { CourseOverview } from '@/features/course-map/CourseOverview'
 import { GreenList } from '@/features/course-map/GreenList'
+import { describeSlopes, showsWorked, WORKED_NOTE } from '@/features/course-map/greenLabel'
 import { GreenPicture } from '@/features/course-map/GreenPicture'
 import { MapCredits } from '@/features/course-map/MapCredits'
 import { SlopeLegend } from '@/features/course-map/SlopeLegend'
-import { useLivePosition, type LivePosition, type LivePositionStatus } from '@/hooks/useLivePosition'
+import { useHoleNumbers } from '@/features/course-map/useHoleNumbers'
+import { useLivePosition } from '@/hooks/useLivePosition'
+import { describeDoubt, describeSource, isUsableFix, readHole } from './holeReading'
 
 interface HoleMapPanelProps {
+  roundId: string
   courseId: string
   hole: HoleEntry
 }
 
-/** Further than this from the green, the player is not on this hole. */
-const ON_HOLE_YARDS = 700
 /** Several courses share a map this big, so a pick may not hold for the next round. */
 const SHARED_MAP_GREENS = 27
 
@@ -55,7 +52,7 @@ export function HoleMapPanel(props: HoleMapPanelProps) {
   )
 }
 
-function StoredMapPanel({ courseId, hole }: HoleMapPanelProps) {
+function StoredMapPanel({ roundId, courseId, hole }: HoleMapPanelProps) {
   const [loaded, setLoaded] = useState<{ courseId: string; map: CourseMap; picks: GreenPicks } | null>(null)
   const ready = loaded?.courseId === courseId
 
@@ -67,14 +64,14 @@ function StoredMapPanel({ courseId, hole }: HoleMapPanelProps) {
     getCourseMapRecord(courseId)
       .then((record) => {
         if (!stale && record?.file) {
-          setLoaded({ courseId, map: parseCourseMap(record.file), picks: record.picks ?? {} })
+          setLoaded({ courseId, map: parseCourseMap(record.file), picks: picksFor(record, roundId) })
         }
       })
       .catch(() => undefined)
     return () => {
       stale = true
     }
-  }, [courseId, ready, hole.holeNumber])
+  }, [courseId, roundId, ready, hole.holeNumber])
 
   // Covers rounds started before the map was downloaded.
   useEffect(() => {
@@ -87,30 +84,40 @@ function StoredMapPanel({ courseId, hole }: HoleMapPanelProps) {
 
   function pick(green: MapGreen) {
     setLoaded((l) => l && { ...l, picks: { ...l.picks, [hole.holeNumber]: green.id } })
-    if (loaded && loaded.map.greens.length < SHARED_MAP_GREENS) {
-      void saveGreenPick(courseId, hole.holeNumber, green.id).catch(() => undefined)
-    }
+    const shared = !!loaded && loaded.map.greens.length >= SHARED_MAP_GREENS
+    void saveGreenPick(courseId, hole.holeNumber, green.id, shared ? roundId : undefined).catch(
+      () => undefined,
+    )
   }
 
-  return <Panel map={loaded.map} picks={loaded.picks} hole={hole} onPick={pick} />
+  return (
+    <Panel courseId={courseId} map={loaded.map} picks={loaded.picks} hole={hole} onPick={pick} />
+  )
 }
 
 interface PanelProps {
+  courseId: string
   map: CourseMap
   picks: GreenPicks
   hole: HoleEntry
   onPick: (green: MapGreen) => void
 }
 
-function Panel({ map, picks, hole, onPick }: PanelProps) {
+function Panel({ courseId, map: drawn, picks, hole, onPick }: PanelProps) {
   const [open, setOpen] = useState(false)
   const [changing, setChanging] = useState(false)
   const gps = useLivePosition()
   useEffect(() => setChanging(false), [hole.holeNumber])
 
+  const { map, clash } = useHoleNumbers(courseId, drawn, picks)
   const found = useMemo(() => findHole(map, hole.holeNumber, picks), [map, hole.holeNumber, picks])
-  const here = gps.position && toLocal(map, gps.position.lat, gps.position.lng)
-  const reading = found && !found.green.heldBack ? read(map, found, hole, here) : null
+  const here =
+    gps.position && isUsableFix(gps.position)
+      ? toLocal(map, gps.position.lat, gps.position.lng)
+      : null
+  const reading = found && !found.green.heldBack ? readHole(map, found, hole, gps.position) : null
+  const doubt =
+    found && describeDoubt(reading, found.by, hole.yardage, clash.includes(hole.holeNumber))
   const picking = !found || changing
 
   return (
@@ -149,7 +156,7 @@ function Panel({ map, picks, hole, onPick }: PanelProps) {
 
       {found && !found.green.heldBack && (
         <div className="flex items-center justify-between gap-2 px-4 pb-2 text-xs text-slate-600">
-          <span>{source(reading, gps.status, gps.position, hole.yardage)}</span>
+          <span>{describeSource(reading, gps.status, gps.position)}</span>
           {gps.status === 'off' && (
             <button
               type="button"
@@ -161,6 +168,8 @@ function Panel({ map, picks, hole, onPick }: PanelProps) {
           )}
         </div>
       )}
+
+      {doubt && <p className="mx-4 mb-2 text-xs font-medium text-amber-800">{doubt}</p>}
 
       {open && (
         <div className="space-y-3 border-t border-slate-100 px-4 py-3">
@@ -187,6 +196,7 @@ function Panel({ map, picks, hole, onPick }: PanelProps) {
                   }}
                 />
               </details>
+              {showsWorked(map) && <p className="text-xs text-slate-600">{WORKED_NOTE}</p>}
             </>
           ) : (
             <>
@@ -211,58 +221,6 @@ function Panel({ map, picks, hole, onPick }: PanelProps) {
       )}
     </section>
   )
-}
-
-interface Reading {
-  from: 'player' | 'green' | 'tee' | 'nowhere'
-  yards: GreenYards | null
-  /** The map and the scorecard disagree about how long this hole is. */
-  cardDoubt?: boolean
-}
-
-/** Yards from the player when they are on the hole, else from the tee they chose. */
-function read(
-  map: CourseMap,
-  { green, hole: mapped }: NonNullable<ReturnType<typeof findHole>>,
-  hole: HoleEntry,
-  here: Pt | null,
-): Reading {
-  if (here) {
-    const away = toYards(map, Math.hypot(here.x - green.centre.x, here.y - green.centre.y))
-    if (away <= ON_HOLE_YARDS) {
-      const yards = greenYards(map, green, here)
-      return yards ? { from: 'player', yards } : { from: 'green', yards: null }
-    }
-  }
-  const tee = mapped && teeForCard(map, mapped, hole.yardage)
-  return tee
-    ? { from: 'tee', yards: tee, cardDoubt: disagreesWithCard(tee.middle, hole.yardage) }
-    : { from: 'nowhere', yards: null }
-}
-
-function source(
-  reading: Reading | null,
-  status: LivePositionStatus,
-  position: LivePosition | null,
-  cardYards: number,
-): string {
-  if (reading?.from === 'player' || reading?.from === 'green') {
-    return `From where you are, give or take ${Math.max(1, Math.round((position?.accuracy ?? 0) / 0.9144))} yd`
-  }
-  const why =
-    status === 'waiting'
-      ? ' Finding you…'
-      : status === 'denied'
-        ? ' Location is blocked in your browser settings.'
-        : status === 'on'
-          ? ' You’re not on this hole.'
-          : ''
-  if (reading?.from === 'tee') {
-    return reading.cardDoubt
-      ? `From the tee. The card says ${cardYards}, so check this is the right green.${why}`
-      : `From the tee.${why}`
-  }
-  return `Yardages need your location.${why}`
 }
 
 function Yards({ label, value, strong }: { label: string; value: number; strong?: boolean }) {
@@ -303,7 +261,7 @@ function RulesGreen({
         green={green}
         approach={approach}
         scale={rulesPxPerMetre(Math.min(window.screen.width, window.screen.height), zoom)}
-        label={`Slopes on green ${holeNumber}`}
+        label={`Slopes on green ${holeNumber}: ${describeSlopes(green)}`}
       />
       <p className="my-2 text-xs text-slate-600">
         {approach ? 'You play in from the bottom.' : 'North is up.'} Kept to the size the Rules of Golf

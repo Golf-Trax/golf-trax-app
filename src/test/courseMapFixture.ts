@@ -89,3 +89,28 @@ export const FIXTURE_MAP: RawCourseMap = {
 }
 
 export const FIXTURE_ROW: IndexRow = [FIXTURE_MAP.id, FIXTURE_MAP.name, -98.5, 39.5, 3]
+
+/** Yards from the back tee of each hole of {@link UNNUMBERED_MAP}. */
+export const UNNUMBERED_YARDS = [380, 165, 510, 400, 350, 190, 430, 540, 330]
+
+/** Nine holes side by side, played up and down, with no hole numbers on the map. */
+export const UNNUMBERED_MAP: RawCourseMap = (() => {
+  const greens: RawGreen[] = []
+  const holes: RawHole[] = []
+  let y = 0
+  UNNUMBERED_YARDS.forEach((yards, i) => {
+    const x = i * 90 - 400
+    const up = i % 2 === 0 ? 1 : -1
+    const end = y + up * yards * 0.9144
+    greens.push(green(`u${i + 1}`, x, end, 100, 2, 0))
+    holes.push({
+      n: null,
+      m: 'inferred',
+      g: i,
+      t: [0, 25].map((d) => ({ x: dm(x), y: dm(y + up * d) })),
+      l: [x, y, x, end].map(dm),
+    })
+    y = end
+  })
+  return { v: 1, id: 'made-up-9', name: FIXTURE_MAP.name, lon: -98.5, lat: 39.5, o: FIXTURE_MAP.o, greens, holes }
+})()

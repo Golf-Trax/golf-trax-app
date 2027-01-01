@@ -22,11 +22,13 @@ export interface GreenModel {
   green: MapGreen
   slopes: SlopeField
   lines: ContourSegment[]
+  /** Heat bands already painted, by the direction they are turned to. */
+  heat: Map<string, HTMLCanvasElement>
 }
 
 export function modelGreen(green: MapGreen): GreenModel {
   const heights = decodeHeights(green.raw)
-  return { green, slopes: slopeField(heights), lines: contours(heights, CONTOUR_M) }
+  return { green, slopes: slopeField(heights), lines: contours(heights, CONTOUR_M), heat: new Map() }
 }
 
 /** Where the green sits on a canvas: `up` is the map direction pointing to the top. */
@@ -61,13 +63,35 @@ export function placeGreen(green: MapGreen, up: Pt): Placement {
 
 const HEAT_STEP_M = 0.25
 
+/** The heat bands at one pixel per step, painted once: zooming only stretches them. */
+function heatLayer({ slopes, heat }: GreenModel, place: Placement): HTMLCanvasElement {
+  const key = `${place.up.x},${place.up.y}`
+  const done = heat.get(key)
+  if (done) return done
+  const layer = document.createElement('canvas')
+  layer.width = Math.ceil(place.widthM / HEAT_STEP_M)
+  layer.height = Math.ceil(place.heightM / HEAT_STEP_M)
+  const ctx = layer.getContext('2d')
+  for (let y = 0; ctx && y < layer.height; y++) {
+    for (let x = 0; x < layer.width; x++) {
+      const s = slopeAt(slopes, place.toMap({ x: (x + 0.5) * HEAT_STEP_M, y: (y + 0.5) * HEAT_STEP_M }))
+      if (!s) continue
+      ctx.fillStyle = bandOf(s.percent).colour
+      ctx.fillRect(x, y, 1, 1)
+    }
+  }
+  heat.set(key, layer)
+  return layer
+}
+
 export function drawGreen(
   ctx: CanvasRenderingContext2D,
-  { green, slopes, lines }: GreenModel,
+  model: GreenModel,
   place: Placement,
   pxPerM: number,
   arrowEveryM: number,
 ): void {
+  const { green, slopes, lines } = model
   const at = (p: Pt) => {
     const q = place.toCanvas(p)
     return { x: q.x * pxPerM, y: q.y * pxPerM }
@@ -85,15 +109,10 @@ export function drawGreen(
 
   ctx.save()
   ctx.clip(outline)
-  for (let y = 0; y < place.heightM; y += HEAT_STEP_M) {
-    for (let x = 0; x < place.widthM; x += HEAT_STEP_M) {
-      const s = slopeAt(slopes, place.toMap({ x: x + HEAT_STEP_M / 2, y: y + HEAT_STEP_M / 2 }))
-      if (!s) continue
-      ctx.fillStyle = bandOf(s.percent).colour
-      // The extra half pixel hides seams between squares.
-      ctx.fillRect(x * pxPerM, y * pxPerM, HEAT_STEP_M * pxPerM + 0.5, HEAT_STEP_M * pxPerM + 0.5)
-    }
-  }
+  const heat = heatLayer(model, place)
+  ctx.imageSmoothingEnabled = false
+  const step = HEAT_STEP_M * pxPerM
+  if (heat.width && heat.height) ctx.drawImage(heat, 0, 0, heat.width * step, heat.height * step)
   for (const heavy of [false, true]) {
     ctx.beginPath()
     for (const { level, a, b } of lines) {

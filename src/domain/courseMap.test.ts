@@ -127,6 +127,7 @@ describe('yardages', () => {
 
   it('picks the tee nearest the scorecard, and notices when the card disagrees', () => {
     expect(teeForCard(map, map.holes[0], 345)!.middle).toBeCloseTo(320 / YD, 4)
+    expect(teeForCard(map, map.holes[0], 0)!.middle).toBeCloseTo(350 / YD, 4) // no yardage: longest
     expect(disagreesWithCard(350, 380)).toBe(false)
     expect(disagreesWithCard(150, 380)).toBe(true)
     expect(disagreesWithCard(150, 0)).toBe(false)
@@ -159,7 +160,7 @@ describe('findHole', () => {
   it('reads files without holes', () => {
     const bare = parseCourseMap({ ...FIXTURE_MAP, holes: undefined })
     expect(findHole(bare, 1)).toBeNull()
-    expect(findHole(bare, 1, { 1: 'g1' })).toEqual({ green: bare.greens[0], hole: null })
+    expect(findHole(bare, 1, { 1: 'g1' })).toEqual({ green: bare.greens[0], hole: null, by: 'player' })
   })
 
   it('will not guess between loops, and follows a pick through the nine', () => {
@@ -177,6 +178,43 @@ describe('findHole', () => {
   })
 })
 
+describe('findHole at clubs with more than one course', () => {
+  const many = (numbers: (number | null)[], loop?: string) =>
+    parseCourseMap({
+      ...FIXTURE_MAP,
+      greens: numbers.map((_, i) => ({ ...FIXTURE_MAP.greens[i % 3], i: `g${i + 1}` })),
+      holes: numbers.map((n, g) => ({ n, g, ...(loop && { loop }), t: [{ x: 0, y: 0 }], l: [0, 0, 100, 0] })),
+    })
+  const upTo = (n: number) => Array.from({ length: n }, (_, i) => i + 1)
+
+  it('waits for the player when numbers run past 18, then counts on from their pick', () => {
+    const club = many(upTo(27))
+    expect(findHole(club, 1)).toBeNull()
+    expect(findHole(club, 2, { 1: 'g19' })!.green.id).toBe('g20')
+    expect(findHole(club, 11, { 10: 'g19' })!.green.id).toBe('g20')
+    expect(findHole(club, 11, { 1: 'g19' })).toBeNull()
+  })
+
+  it('waits when a course’s worth of holes has no number', () => {
+    expect(findHole(many([...upTo(9), ...Array(9).fill(null)]), 1)).toBeNull()
+    expect(findHole(many([...upTo(18), null, null]), 1)!.by).toBe('map')
+  })
+
+  it('takes a worked-out hole only where the drawn numbers leave it open', () => {
+    const open = many(upTo(27))
+    open.holes.push({ ...open.holes[18], number: 1, worked: true })
+    expect(findHole(open, 1)).toMatchObject({ green: { id: 'g19' }, by: 'worked' })
+    const plain = many(upTo(18))
+    plain.holes.push({ ...plain.holes[4], number: 1, worked: true })
+    expect(findHole(plain, 1)).toMatchObject({ green: { id: 'g1' }, by: 'map' })
+  })
+
+  it('marks numbers the pipeline guessed from the layout', () => {
+    const map = parseCourseMap({ ...FIXTURE_MAP, holes: FIXTURE_MAP.holes!.map((h) => ({ ...h, m: 'inferred' })) })
+    expect(findHole(map, 1)!.by).toBe('worked')
+  })
+})
+
 describe('isUsableCourseMap', () => {
   it('accepts the fixture and refuses withheld, newer or broken files', () => {
     expect(isUsableCourseMap(FIXTURE_MAP)).toBe(true)
@@ -185,5 +223,17 @@ describe('isUsableCourseMap', () => {
     expect(isUsableCourseMap({ ...FIXTURE_MAP, greens: [{}] })).toBe(false)
     expect(isUsableCourseMap(null)).toBe(false)
     expect(isUsableCourseMap('<!doctype html>')).toBe(false)
+  })
+
+  it('refuses files that would fail while drawing', () => {
+    const [g, ...rest] = FIXTURE_MAP.greens
+    for (const bad of [
+      { f: [{}] }, { b: [null] }, { t: [{ k: ['a', 1] }] }, { w: {} }, { holes: [null] },
+      { holes: [{ n: 1, g: 0, t: [{}], l: [] }] }, { holes: [{ n: 'x', g: 0, t: [], l: [] }] },
+      { greens: [{ ...g, g: { ...g.g, h: g.g.h + 1 } }, ...rest] },
+      { greens: [{ ...g, g: { ...g.g, z: '*' } }, ...rest] },
+    ]) {
+      expect(isUsableCourseMap({ ...FIXTURE_MAP, ...bad }), JSON.stringify(bad).slice(0, 60)).toBe(false)
+    }
   })
 })

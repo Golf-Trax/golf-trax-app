@@ -1,5 +1,5 @@
 import type { CourseMap, MapGreen } from '@/domain/courseMap'
-import { greenLabel } from './greenLabel'
+import { greenLabel, holesOn } from './greenLabel'
 
 interface GreenListProps {
   map: CourseMap
@@ -9,7 +9,7 @@ interface GreenListProps {
 
 /** Every green as a button: the accessible twin of tapping the map. Holes in order first. */
 export function GreenList({ map, selected, onSelect }: GreenListProps) {
-  const holeOf = (g: MapGreen) => map.holes.find((h) => h.green === g.index && h.number !== null)
+  const holeOf = (g: MapGreen) => holesOn(map, g)[0]
   const sorted = [...map.greens].sort((a, b) => {
     const [p, q] = [holeOf(a), holeOf(b)]
     if (!p || !q) return p ? -1 : q ? 1 : a.index - b.index

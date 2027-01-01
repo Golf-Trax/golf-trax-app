@@ -9,6 +9,7 @@ import {
   playsLike,
   riseFromTee,
   type CourseMap,
+  type GreenPicks,
   type MapGreen,
   type MapHole,
   type Slope,
@@ -18,8 +19,9 @@ import { GreenList } from './GreenList'
 import { GreenPicture } from './GreenPicture'
 import { MapCredits } from './MapCredits'
 import { SlopeLegend } from './SlopeLegend'
-import { greenLabel } from './greenLabel'
+import { describeSlopes, greenLabel, holesOn, showsWorked, WORKED_NOTE } from './greenLabel'
 import { useCourseMap } from './useCourseMap'
+import { useHoleNumbers } from './useHoleNumbers'
 
 /**
  * Course map for planning and practice: the whole course, then any green at full
@@ -29,7 +31,8 @@ import { useCourseMap } from './useCourseMap'
 export function CourseMapPage() {
   const navigate = useNavigate()
   const { courseId } = useParams<{ courseId: string }>()
-  const { status, map } = useCourseMap(courseId)
+  const state = useCourseMap(courseId)
+  const { status, map } = state
   const drafts = useLiveQuery(() => getDraftRounds(), [], [])
   const playing = drafts.some((r) => r.courseId === courseId)
 
@@ -79,25 +82,47 @@ export function CourseMapPage() {
               ? 'You have a round in progress here. Under the Rules of Golf, use the smaller green picture on the scoring screen instead.'
               : 'Green maps this large aren’t allowed during a round under the Rules of Golf.'}
           </p>
-          <MapBody map={map} />
+          <MapBody
+            courseId={courseId}
+            map={map}
+            picks={state.status === 'ready' ? state.picks : undefined}
+          />
         </>
       )}
     </div>
   )
 }
 
-function MapBody({ map }: { map: CourseMap }) {
+interface MapBodyProps {
+  courseId: string | undefined
+  map: CourseMap
+  /** Greens the player has pointed out in earlier rounds. */
+  picks?: GreenPicks
+}
+
+function MapBody({ courseId, map: drawn, picks }: MapBodyProps) {
+  const { map, clash } = useHoleNumbers(courseId, drawn, picks)
   const [selected, setSelected] = useState<MapGreen | null>(null)
   const detail = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    if (selected) detail.current?.scrollIntoView({ block: 'start' })
+    if (!selected) return
+    detail.current?.scrollIntoView({ block: 'start' })
+    // Takes keyboard and screen-reader users to what their tap opened.
+    detail.current?.querySelector('h2')?.focus({ preventScroll: true })
   }, [selected])
 
   return (
     <>
       <CourseOverview map={map} selected={selected?.index ?? null} onSelect={setSelected} />
       <p className="mt-1.5 text-xs text-slate-600">North is up. Tap a green to see its slopes.</p>
+      {showsWorked(map) && <p className="mt-1 text-xs text-slate-600">{WORKED_NOTE}</p>}
+      {clash.length > 0 && (
+        <p className="mt-1 text-xs font-medium text-amber-800">
+          Some hole numbers on this map don’t fit the scorecard ({clash.join(', ')}). Check before
+          relying on them.
+        </p>
+      )}
       <div ref={detail} className="scroll-mt-2">
         {selected && <GreenDetail key={selected.index} map={map} green={selected} />}
       </div>
@@ -111,13 +136,13 @@ function MapBody({ map }: { map: CourseMap }) {
 }
 
 function GreenDetail({ map, green }: { map: CourseMap; green: MapGreen }) {
-  const hole = map.holes.find((h) => h.green === green.index) ?? null
+  const hole = holesOn(map, green)[0] ?? map.holes.find((h) => h.green === green.index) ?? null
   const approach = hole && approachDirection(map, hole)
   const title = greenLabel(map, green)
 
   return (
     <section className="mt-4 rounded-xl border border-slate-200 bg-white p-3 shadow-sm" aria-label={title}>
-      <h2 className="text-lg font-bold text-slate-900">
+      <h2 tabIndex={-1} className="text-lg font-bold text-slate-900 outline-none">
         {title}
         {hole?.par && <span className="ml-2 text-sm font-medium text-slate-500">Par {hole.par}</span>}
       </h2>
@@ -169,7 +194,7 @@ function BigGreen({
             green={green}
             approach={approach}
             scale={{ fitWidth: width }}
-            label={`Slopes on ${title}`}
+            label={`Slopes on ${title}: ${describeSlopes(green)}`}
             onInspect={setSlope}
           />
         )}
