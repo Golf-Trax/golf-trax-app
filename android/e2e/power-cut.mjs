@@ -118,14 +118,14 @@ try {
     assert.deepEqual((await page.storedRound()).holes, expected(upTo))
     screenshot(`phone-3-after-power-cut-${upTo}`)
     console.log(`All ${upTo} holes are there`)
-    await page.tap('Resume')
+    await page.tap('Power Cut Links')
   }
 
   // Android's back button leaves the round without harming it.
   await page.sees('Keypad')
   adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
   await page.sees('Resume')
-  await page.tap('Resume')
+  await page.tap('Power Cut Links')
 
   await enterHoles(page, entered + 1, 18)
   await page.tap('Review & Finish')
