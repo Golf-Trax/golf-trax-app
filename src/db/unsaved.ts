@@ -17,7 +17,8 @@
  */
 import { db } from './db'
 import { finalizeRound, updateHolesInRound, updateRoundNotes } from './roundsRepo'
-import type { HoleEntry } from './types'
+import type { HoleEntry, Round } from './types'
+import { asCopy } from '@/domain/restore'
 import type { HolePatch } from '@/domain/round'
 
 const STASH_KEY = 'golftrax.unsaved'
@@ -110,6 +111,50 @@ function prune(stash: Record<string, Edits>, id: string): void {
 }
 
 /**
+ * Run `write`, keeping a copy of a saved round as it was if it held a value the
+ * golfer never saw: sync can swap another device's version in between the screen
+ * reading the round and the tap landing (PHASE2.md §11.2).
+ */
+async function keepingUnseen(
+  id: string,
+  unseen: (row: Round) => boolean,
+  write: () => Promise<unknown>,
+): Promise<void> {
+  // Both are requested in this same tick, and IndexedDB runs them in that order,
+  // so the read sees the row exactly as the write finds it.
+  const read = db.rounds.get(id)
+  const written = write()
+  const row = await read
+  // Drafts never sync, so nothing is swapped underneath them.
+  if (row?.status === 'complete' && !row.deletedAt && unseen(row)) {
+    await db.transaction('rw', db.rounds, async () => {
+      let copy = asCopy(row)
+      while (await db.rounds.get(copy.id)) copy = asCopy(copy)
+      await db.rounds.add(copy)
+    })
+  }
+  await written
+}
+
+/** Whether a field holds something none of `edits` started from or set. */
+function holeUnseen(holes: HoleEntry[], edits: HoleEdit[]): boolean {
+  const seen = new Map<string, unknown[]>()
+  for (const edit of edits) {
+    for (const { key, id } of fieldsOf(edit)) {
+      const values = seen.get(id) ?? []
+      values.push(edit.before?.[key] ?? null, edit.patch[key] ?? null)
+      seen.set(id, values)
+    }
+  }
+  return edits.some((edit) =>
+    fieldsOf(edit).some(({ key, id }) => {
+      const current = holes[edit.index]?.[key] ?? null
+      return current !== null && !seen.get(id)!.includes(current)
+    }),
+  )
+}
+
+/**
  * Queue a hole edit and write it. Each write carries the whole backlog, so one
  * that failed is retried along with the next.
  */
@@ -121,7 +166,11 @@ export function saveHolePatch(id: string, change: HolePatch, before: Partial<Hol
     settle(id, (e) => {
       e.holes = e.holes?.filter((p) => !holes.includes(p))
     })
-  updateHolesInRound(id, holes).then(
+  keepingUnseen(
+    id,
+    (row) => holeUnseen(row.holes, holes),
+    () => updateHolesInRound(id, holes),
+  ).then(
     () => {
       drop()
       unstash(id, holes, false)
@@ -144,7 +193,11 @@ export function saveNotes(id: string, notes: string, before: string): void {
       delete e.notesWas
       delete e.writes
     })
-  updateRoundNotes(id, notes).then(
+  keepingUnseen(
+    id,
+    (row) => !!row.notes && row.notes !== notes && !notesWas.includes(row.notes),
+    () => updateRoundNotes(id, notes),
+  ).then(
     () => {
       // The row has held `notes`, so nothing typed before it is current any more.
       const now = pending.get(id)

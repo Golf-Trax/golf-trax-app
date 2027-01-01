@@ -388,6 +388,10 @@ another device can add that device's note to the same round without changing
 its time. Marks stored by older versions are bare times; they are still honoured
 until the round is next pushed, and then dropped.
 
+A sync can swap a round between the screen reading it and an edit landing. An
+edit that would overwrite a value the screen never held keeps that version as a
+copy first (`db/unsaved.ts`).
+
 A copy moved to the next free id (`~2`, `~3`, …) because its own was taken is
 still an edit, not a restored backup: it does not yield to the server.
 

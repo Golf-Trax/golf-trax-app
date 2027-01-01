@@ -225,3 +225,39 @@ describe('a long burst of typing', () => {
     expect((await row()).notes).toBe('a')
   })
 })
+
+describe('a tap that lands as sync swaps the round underneath', () => {
+  /** Saved rounds in this round's copy chain, as [score of hole 1, note]. */
+  const chain = async () =>
+    (await db.rounds.toArray())
+      .filter((r) => r.id.startsWith(id))
+      .map((r) => [r.holes[0].score ?? null, r.notes ?? ''])
+      .sort()
+
+  it('keeps the score the screen never showed', async () => {
+    await db.rounds.update(id, { status: 'complete' })
+    await updateHolesInRound(id, [{ index: 0, patch: { score: 3 } }])
+    saveHolePatch(id, { index: 0, patch: { score: 16 } }, { score: undefined })
+    await settle()
+    expect((await row()).holes[0].score).toBe(16)
+    expect((await chain()).map((c) => c[0])).toEqual([16, 3])
+  })
+
+  it('keeps the note the screen never showed', async () => {
+    await db.rounds.update(id, { status: 'complete', notes: 'from the other phone' })
+    saveNotes(id, 'm', '')
+    saveNotes(id, 'mine', 'm')
+    await settle()
+    expect((await chain()).map((c) => c[1])).toEqual(['from the other phone', 'mine'])
+  })
+
+  it('makes no copy for ordinary quick edits', async () => {
+    await db.rounds.update(id, { status: 'complete', notes: 'start' })
+    saveHolePatch(id, { index: 0, patch: { score: 1 } }, { score: 5 })
+    saveHolePatch(id, { index: 0, patch: { score: 16 } }, { score: 1 })
+    saveNotes(id, 'start!', 'start')
+    saveNotes(id, 'start!!', 'start!')
+    await settle()
+    expect(await chain()).toEqual([[16, 'start!!']])
+  })
+})
