@@ -15,13 +15,14 @@ import {
   pushableRounds,
   reconcilePushAck,
   toSyncPayload,
+  versionOf,
   SYNC_PAGE_LIMIT,
   TOMBSTONE_TTL_DAYS,
   type PushAck,
   type SyncRound,
 } from '@/domain/sync'
 import { authHeaders, saysAccountDeleted } from '@/api/accountApi'
-import { accountReady, forgetSignIn } from '@/db/accountRepo'
+import { accountReady, forgetSignIn, isSignedIn } from '@/db/accountRepo'
 import {
   forgetScores,
   notifyScoresChanged,
@@ -29,6 +30,7 @@ import {
   storePulledRound,
 } from '@/db/scoreRepo'
 import { apiFetch, untilAborted } from '@/native/http'
+import { tokenFor } from './accountToken'
 import { clearDeletionIntent, readDeletionIntent } from './deletionIntent'
 import { getSyncState } from './syncState'
 import { useSyncStore, type SyncStatus } from './syncStore'
@@ -60,22 +62,40 @@ async function syncFetch(
   return res
 }
 
-/**
- * Called inside each transaction that stores server data, so a sync that was
- * cancelled while a response was on its way can't put back rounds that a
- * sign-out or account deletion has just cleared.
- */
-function throwIfCancelled(signal: AbortSignal): void {
-  if (signal.aborted) throw new Error('sync cancelled')
-}
+/** The account was signed out, perhaps in another tab, so nothing may be stored for it. */
+class SignedOutError extends Error {}
 
 /**
- * Mark every local-only completed round dirty so the first push after sign-in
- * adopts it into the account (anonymous → account merge, §6.4). Idempotent.
+ * Every write a sync makes goes through here, so one that was cancelled, or whose
+ * account signed out in any tab, while a response was on its way can't put back
+ * rounds that a sign-out or account deletion has just cleared.
  */
-export async function prepareMerge(): Promise<void> {
+function store<T>(signal: AbortSignal, userId: string, write: () => Promise<T>): Promise<T> {
+  return db.transaction('rw', roundTables(), async () => {
+    if (signal.aborted) throw new Error('sync cancelled')
+    if (!(await isSignedIn(userId))) throw new SignedOutError()
+    return write()
+  })
+}
+
+/** Rounds the server has refused as malformed since this page loaded. */
+const refused = new Set<string>()
+
+/**
+ * Mark for upload every completed round the server has never had: those made with
+ * nobody signed in, which the first push adopts (anonymous → account merge, §6.4),
+ * and `userId`'s own that it once refused, as a newer server may take them. Not
+ * ones refused since this page loaded: this runs whenever the screen changes.
+ */
+export async function prepareMerge(userId?: string): Promise<void> {
   await db.rounds
-    .filter((r) => r.owner === 'local' && r.status === 'complete')
+    .filter(
+      (r) =>
+        r.status === 'complete' &&
+        !refused.has(r.id) &&
+        (r.owner === 'local' ||
+          (userId !== undefined && r.owner === userId && !r.deletedAt && versionOf(r) === 0)),
+    )
     .modify({ dirty: 1 })
 }
 
@@ -87,8 +107,7 @@ async function pushChanges(token: string, userId: string, signal: AbortSignal): 
   const pushable = pushableRounds(dirty).filter((r) => !isAccountOwned(r) || r.owner === userId)
   // Adopted before it is sent, not when the answer comes: if that is lost, the
   // account may have the round, and nobody else may be given it (§11.5).
-  await db.transaction('rw', db.rounds, async () => {
-    throwIfCancelled(signal)
+  await store(signal, userId, async () => {
     for (const r of pushable) if (!isAccountOwned(r)) await db.rounds.update(r.id, { owner: userId })
   })
   for (let i = 0; i < pushable.length; i += SYNC_PAGE_LIMIT) {
@@ -104,14 +123,14 @@ async function pushChanges(token: string, userId: string, signal: AbortSignal): 
     if (!res.ok) throw new Error(`push failed: ${res.status}`)
     const { results } = (await res.json()) as PushResponse
 
-    await db.transaction('rw', db.rounds, async () => {
-      throwIfCancelled(signal)
+    await store(signal, userId, async () => {
       for (const ack of results) {
         const current = (await db.rounds.get(ack.id)) ?? null
         if (!current) continue
         if (ack.invalid) {
           // Server rejected as structurally invalid — quarantine locally so we
           // stop re-pushing it every cycle, but keep it visible/exportable.
+          refused.add(ack.id)
           await db.rounds.update(ack.id, { dirty: 0 })
           continue
         }
@@ -159,8 +178,7 @@ async function pullChanges(
       // Cursor older than the tombstone TTL (§11.3): drop this account's synced
       // rounds and restart from 0. Local-only rounds are preserved, and so is
       // whatever the server doesn't have: the pull from 0 merges it.
-      await db.transaction('rw', db.rounds, db.syncState, async () => {
-        throwIfCancelled(signal)
+      await store(signal, userId, async () => {
         await db.rounds.filter((r) => r.owner === userId && !hasUnsaved(r)).delete()
         await db.syncState.put({ id: 'sync', userId, lastPulledTs: 0 })
       })
@@ -174,8 +192,7 @@ async function pullChanges(
     // never leave the cursor ahead of the applied data (§11.4). The cursor only
     // moves forward (monotonic) even if a concurrent write already advanced it.
     const stored: string[] = []
-    await db.transaction('rw', roundTables(), async () => {
-      throwIfCancelled(signal)
+    await store(signal, userId, async () => {
       for (const r of remote) {
         if (await storePulledRound(r, userId)) stored.push(r.id)
       }
@@ -292,8 +309,7 @@ async function reclaimMissing(
   seen: Set<string>,
   signal: AbortSignal,
 ): Promise<number> {
-  return db.transaction('rw', db.rounds, async () => {
-    throwIfCancelled(signal)
+  return store(signal, userId, async () => {
     const missing = await db.rounds
       .filter((r) => r.owner === userId && !hasUnsaved(r) && !r.deletedAt && !seen.has(r.id))
       .toArray()
@@ -307,7 +323,7 @@ async function runSync(
   userId: string,
   signal: AbortSignal,
 ): Promise<SyncStatus> {
-  const store = useSyncStore.getState()
+  const ui = useSyncStore.getState()
   // Acquire the token in its own try so a provider that *rejects* is treated as
   // "no valid token" — the same case a null return covers (§9) — rather than
   // escaping as an unhandled rejection through the controller's un-`.catch`-ed
@@ -316,24 +332,28 @@ async function runSync(
   // token; only a genuine push/pull failure below is a backoff-worthy `error`.
   let token: string | null
   try {
-    token = await untilAborted(getToken(), signal)
+    token = await untilAborted(tokenFor(userId, getToken), signal)
   } catch {
     token = null
   }
   // Cancelled: say nothing, whoever cancelled owns the status now.
   if (signal.aborted) return 'paused'
   if (!token) {
-    // No valid token (offline/expired) — sync paused, app keeps working (§4).
-    store.setStatus('paused')
+    // No valid token (offline, expired, or somebody else's) — sync paused, app keeps working (§4).
+    ui.setStatus('paused')
     return 'paused'
   }
-  store.setStatus('syncing')
+  ui.setStatus('syncing')
   try {
     // Signed in again after asking to delete this account and never hearing back.
     // If it was deleted, this is a new, empty one under the same id, and rounds
     // marked as saved to it are not. So look at everything it has, once.
     const doubted = (await readDeletionIntent(userId)) === 'keep'
-    if (doubted) await db.syncState.put({ id: 'sync', userId, lastPulledTs: 0 })
+    if (doubted) {
+      await store(signal, userId, () =>
+        db.syncState.put({ id: 'sync', userId, lastPulledTs: 0 }),
+      )
+    }
     const seen = new Set<string>()
 
     await pushChanges(token, userId, signal)
@@ -344,16 +364,20 @@ async function runSync(
     if (more) await pushChanges(token, userId, signal)
     await reapTombstones()
     if (signal.aborted) return 'paused'
-    await clearDeletionIntent()
-    store.markSynced(Date.now())
+    await store(signal, userId, () => clearDeletionIntent(userId))
+    ui.markSynced(Date.now())
     return 'synced'
   } catch (err) {
     if (signal.aborted) return 'paused'
+    if (err instanceof SignedOutError) {
+      ui.setStatus('paused')
+      return 'paused'
+    }
     if (err instanceof AccountDeletedError) {
-      store.setStatus('signed-out')
+      ui.setStatus('signed-out')
       return 'signed-out'
     }
-    store.setStatus('error')
+    ui.setStatus('error')
     return 'error'
   }
 }

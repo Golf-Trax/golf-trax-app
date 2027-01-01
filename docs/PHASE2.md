@@ -424,6 +424,15 @@ transaction as the rounds. localStorage did neither: an app killed within second
 signing out came back signed in. What older versions left there is moved once; the
 `signInMoved` row stops a copy that reappears after a kill from being believed.
 
+The row is shared by every tab, and a tab can go on showing somebody who is no longer
+signed in. So a sync, or an account deletion, uses a token only if it is that
+account's (`src/sync/accountToken.ts`), and each of a sync's writes checks the row in
+its own transaction. A page's Auth0 cache serves only the person that page shows.
+
+Old code can still sign somebody in through localStorage after the move (a tab left
+open, a rollback). That is accepted only if its token is newer than the last sign-in
+or sign-out here.
+
 Rounds that older versions stored as `'local'` while signed in are adopted in that
 move only if dated after the account's last token was issued. Older ones can't be
 told from rounds made before sign-in and stay `'local'`.

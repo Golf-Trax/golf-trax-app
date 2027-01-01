@@ -63,6 +63,7 @@ export default defineConfig(({ mode }) => ({
   // Node-native tests (`node --test`), which vitest must not try to run.
   test: {
     include: ['src/**/*.{test,spec}.{ts,tsx}'],
+    setupFiles: ['src/test/setup.ts'],
   },
   plugins: [
     react(),

@@ -292,7 +292,7 @@ describe('owned is not the same as saved', () => {
     online = resync = true
     await syncAs(A)
     expect(await db.rounds.get(id)).toBeDefined()
-    expect(await checkSignOut(account(A))).toMatchObject({ unsaved: 1 })
+    expect(await checkSignOut(account(A))).toMatchObject({ unsaved: 0, refused: 1 })
     await settleOtherAccounts(B, 'b@x')
     expect(await db.rounds.get(id)).toBeDefined()
     await releaseAccountRounds(A)

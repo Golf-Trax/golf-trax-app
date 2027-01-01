@@ -4,6 +4,7 @@
  */
 import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { signInAs } from '@/test/account'
 import { db } from '@/db/db'
 import {
   buildPhoneMessage,
@@ -61,6 +62,7 @@ beforeEach(async () => {
     })
   })
   await Promise.all(db.tables.map((t) => t.clear()))
+  await signInAs(USER)
   await db.rounds.add(roundFromSeed(VECTOR_SEED, new Date().toISOString()))
 })
 afterEach(() => vi.unstubAllGlobals())
@@ -147,6 +149,7 @@ describe('signing out', () => {
     await deliver(late)
     expect(await db.rounds.count()).toBe(0) // not handed to whoever is next
 
+    await signInAs(USER)
     await sync(token, USER)
     await deliver(late)
     expect(score(await local(), 2)).toBe(6)

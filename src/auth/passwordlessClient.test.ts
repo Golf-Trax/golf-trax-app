@@ -4,7 +4,8 @@ import { db } from '@/db/db'
 import { moveSignIn } from '@/db/accountRepo'
 import { nativeFetch } from '@/native/http'
 import { readConfig } from './authConfig'
-import { createPasswordlessClient, decodeJwt } from './passwordlessClient'
+import { decodeJwt } from './jwt'
+import { createPasswordlessClient } from './passwordlessClient'
 
 vi.mock('@/native/http', () => ({ nativeFetch: vi.fn() }))
 const http = vi.mocked(nativeFetch)
@@ -214,6 +215,24 @@ describe('renewing', () => {
     expect(await stored()).toBeNull()
     expect(await account()).toBeNull()
     expect([bodyOf(1).token, bodyOf(2).token]).toEqual(['refresh-old', 'refresh-1'])
+  })
+})
+
+describe('an account replaced while the old one renews', () => {
+  it('keeps the new session and never mixes the two', async () => {
+    await saveSession({ refreshToken: 'refresh-old' })
+    const client = await make()
+    let answer!: (r: Response) => void
+    http.mockReturnValueOnce(new Promise((r) => (answer = r)))
+    const late = client.getToken()
+    await vi.waitFor(() => expect(http).toHaveBeenCalledOnce())
+    http.mockResolvedValueOnce(reply(tokens('2', 'email|new')))
+    await client.verifyCode('pat@test.com', '1')
+    http.mockImplementation(async () => reply({}))
+    answer(reply(tokens('1')))
+    expect(await late).toBeNull()
+    expect(await stored()).toMatchObject({ userId: 'email|new', accessToken: 'access-2' })
+    expect(await account()).toMatchObject({ userId: 'email|new' })
   })
 })
 

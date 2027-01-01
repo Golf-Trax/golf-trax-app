@@ -1,5 +1,6 @@
 import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { signInAs } from '@/test/account'
 import { db } from '@/db/db'
 import type { Round } from '@/db/types'
 import {
@@ -88,6 +89,7 @@ beforeEach(async () => {
   account = { userId: USER, getToken: async () => token, endSession }
   useSyncStore.setState({ status: 'synced', notice: null })
   await Promise.all(db.tables.map((t) => t.clear()))
+  await signInAs(USER)
   await db.rounds.bulkAdd([
     round('synced'),
     round('edited', { dirty: 1 }),
@@ -199,10 +201,12 @@ describe('deleteAccount', () => {
   it('leaves the same account able to sync if it is ever used again', async () => {
     await deleteAccount(account, 'keep')
     token = 'new'
+    await signInAs(USER)
     calls = []
     setSyncContext(account.getToken, USER)
     triggerSync()
-    await vi.waitFor(() => expect(calls).toContain('GET /api/sync/pull'))
+    await vi.waitFor(() => expect(useSyncStore.getState().status).toBe('synced'))
+    expect(calls).toContain('GET /api/sync/pull')
   })
 
   it('waits for a running sync, and nothing starts one afterwards', async () => {
@@ -322,7 +326,7 @@ describe('when the answer to a deletion never arrived', () => {
   it('signing out keeps every round, with no warning', async () => {
     token = null
     const logout = vi.fn()
-    expect(await checkSignOut(account)).toEqual({ unsaved: 0, inProgress: 0, erases: false })
+    expect(await checkSignOut(account)).toEqual({ unsaved: 0, refused: 0, inProgress: 0, erases: false })
     await completeSignOut(account, logout)
     expect(await ids()).toEqual(ALL_LOCAL)
     expect(endSession).toHaveBeenCalledOnce()
@@ -331,7 +335,7 @@ describe('when the answer to a deletion never arrived', () => {
   it('signing out erases if that was the choice, after saying so', async () => {
     await saveDeletionIntent(USER, 'erase')
     token = null
-    expect(await checkSignOut(account)).toEqual({ unsaved: 0, inProgress: 0, erases: true })
+    expect(await checkSignOut(account)).toEqual({ unsaved: 0, refused: 0, inProgress: 0, erases: true })
     await completeSignOut(account, vi.fn())
     expect(await ids()).toEqual([])
     expect(await countRevocations()).toBe(2)
@@ -363,12 +367,12 @@ describe('signing out', () => {
       Response.json({
         results: ['edited', 'tombstone'].map((id) => ({ id, accepted: true, version: 4 })),
       })
-    expect(await checkSignOut(account)).toEqual({ unsaved: 0, inProgress: 0, erases: false })
+    expect(await checkSignOut(account)).toEqual({ unsaved: 0, refused: 0, inProgress: 0, erases: false })
   })
 
   it('warns when it can’t save; going ahead still clears the account’s rounds', async () => {
     token = null
-    expect(await checkSignOut(account)).toEqual({ unsaved: 2, inProgress: 0, erases: false })
+    expect(await checkSignOut(account)).toEqual({ unsaved: 2, refused: 0, inProgress: 0, erases: false })
     expect(await db.rounds.count()).toBe(5)
     const logout = vi.fn()
     await completeSignOut(account, logout)
@@ -385,7 +389,7 @@ describe('signing out', () => {
       void checkSignOut(account).then((c) => (check = c))
       await vi.waitFor(async () => {
         await vi.advanceTimersByTimeAsync(10_000)
-        expect(check).toEqual({ unsaved: 2, inProgress: 0, erases: false })
+        expect(check).toEqual({ unsaved: 2, refused: 0, inProgress: 0, erases: false })
       })
     } finally {
       vi.useRealTimers()
@@ -413,6 +417,7 @@ describe('signing in as someone else without signing out', () => {
       return fetchWas(url, init)
     })
     await db.rounds.update('mine', { dirty: 1 })
+    await signInAs('email|2')
     await sync(account.getToken, 'email|2')
     expect(sent).toEqual(['mine'])
   })

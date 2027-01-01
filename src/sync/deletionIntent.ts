@@ -43,7 +43,7 @@ export async function deletionIntentOwner(): Promise<string | null> {
   return (await read())?.userId ?? null
 }
 
-/** Usable inside a transaction over `linkState`. */
-export async function clearDeletionIntent(): Promise<void> {
-  if (await db.linkState.get(DELETION)) await db.linkState.delete(DELETION)
+/** Forget `userId`'s choice. Usable inside a transaction over `linkState`. */
+export async function clearDeletionIntent(userId: string): Promise<void> {
+  if ((await read())?.userId === userId) await db.linkState.delete(DELETION)
 }

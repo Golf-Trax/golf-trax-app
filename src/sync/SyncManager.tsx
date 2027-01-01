@@ -8,6 +8,7 @@
  */
 import { useEffect, useRef } from 'react'
 import { useAuth } from '@/auth/authContext'
+import { accountReady, isSignedIn } from '@/db/accountRepo'
 import { useOnlineStatus } from '@/hooks/useOnlineStatus'
 import { handleAccountDeleted } from './accountDeletion'
 import { setSyncContext, clearSyncContext, isSyncStopped, triggerSync } from './controller'
@@ -54,9 +55,15 @@ export function SyncManager() {
     if (isSyncStopped(userId)) return
     let cancelled = false
     void (async () => {
+      await accountReady()
+      // Another tab has signed out, or somebody else in: nothing here is this account's.
+      if (!(await isSignedIn(userId))) {
+        if (!cancelled) setStatus('paused')
+        return
+      }
       await settleOtherAccounts(userId, emailRef.current)
       await setSyncUser(userId)
-      await prepareMerge()
+      await prepareMerge(userId)
       if (!cancelled) triggerSync()
     })()
     return () => {

@@ -13,6 +13,7 @@ import { db } from '@/db/db'
 import { notifyScoresChanged } from '@/db/scoreRepo'
 import type { Round } from '@/db/types'
 import { hasUnsaved } from '@/domain/sync'
+import { tokenFor } from './accountToken'
 import { allowSync, forgetAccount, stopSync } from './controller'
 import {
   clearDeletionIntent,
@@ -82,7 +83,7 @@ async function run(account: AccountHandle, choice: LocalRoundsChoice): Promise<D
   })
   /** Only for answers that prove the account is untouched. */
   const untouched = async (message: string): Promise<DeletionResult> => {
-    await clearDeletionIntent()
+    await clearDeletionIntent(userId)
     allowSync(userId)
     return { ok: false, message }
   }
@@ -90,7 +91,7 @@ async function run(account: AccountHandle, choice: LocalRoundsChoice): Promise<D
   stopSync(userId)
   await settleSync(SYNC_GRACE_MS)
 
-  const token = await getToken().catch(() => null)
+  const token = await tokenFor(userId, getToken).catch(() => null)
   if (unresolved || token) await saveDeletionIntent(userId, choice)
   if (!token) {
     if (unresolved) {
@@ -229,7 +230,7 @@ async function applyChoice(
     if (knownDeleted || choice === 'erase') await queueRevocations()
     await resetSyncState()
     await forgetSignIn(userId)
-    await clearDeletionIntent()
+    await clearDeletionIntent(userId)
     if (choice === 'keep') {
       // Not rounds waiting here for some other account (`otherAccounts.ts`).
       return makeLocal(

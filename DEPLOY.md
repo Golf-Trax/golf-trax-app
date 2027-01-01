@@ -93,6 +93,18 @@ az staticwebapp show --name golftrax --resource-group golftrax-rg \
 
 Every PR to `main` gets its own free preview environment, torn down on close.
 
+## Rolling back
+
+Never redeploy an older build over this one. Revert the faulty feature on top of it
+and deploy that, keeping `src/db/accountRepo.ts` and the rule that only rounds the
+server has are cleared without asking.
+
+A round now carries its owner from the moment it is made, and builds before this one
+take an owner to mean the server has the round, so their sign-out deletes drafts and
+unsent rounds with no warning. They also keep the sign-in in localStorage and can't
+see the one in IndexedDB, so everybody would appear signed out, and somebody who
+signed out under the old build could reappear signed in under the next.
+
 ## Local development
 
 **Direct mode (simplest)** — no Functions needed:

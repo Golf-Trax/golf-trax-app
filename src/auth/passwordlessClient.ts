@@ -17,6 +17,7 @@
  */
 import { forgetSignIn, loadSession, renewSession, saveSession } from '@/db/accountRepo'
 import { nativeFetch } from '@/native/http'
+import { decodeJwt } from './jwt'
 import type { SyncConfig } from './authConfig'
 
 export interface Session {
@@ -49,17 +50,6 @@ interface TokenResponse {
   id_token?: string
   refresh_token?: string
   expires_in: number
-}
-
-/** Read a JWT's claims without verifying them; `{}` if it isn't one. */
-export function decodeJwt(token: string): Record<string, unknown> {
-  try {
-    const part = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')
-    const bytes = Uint8Array.from(atob(part), (c) => c.charCodeAt(0))
-    return JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>
-  } catch {
-    return {}
-  }
 }
 
 async function load(): Promise<Session | null> {

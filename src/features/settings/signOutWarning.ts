@@ -8,7 +8,7 @@ export interface SignOutWarning {
 
 /** What signing out would cost and how to avoid it, or null if it costs nothing. */
 export function signOutWarning(
-  { unsaved, inProgress, erases }: SignOutCheck,
+  { unsaved, refused, inProgress, erases }: SignOutCheck,
   needsSignIn: boolean,
 ): SignOutWarning | null {
   if (erases) {
@@ -19,7 +19,7 @@ export function signOutWarning(
       confirmLabel: 'Sign out and erase',
     }
   }
-  if (unsaved === 0 && inProgress === 0) return null
+  if (unsaved === 0 && refused === 0 && inProgress === 0) return null
   const parts: string[] = []
   if (inProgress > 0) {
     const one = inProgress === 1
@@ -33,9 +33,15 @@ export function signOutWarning(
       `${unsaved} finished ${one ? 'round isn’t' : 'rounds aren’t'} fully saved to your account. Signing out deletes what’s missing for good. To save ${one ? 'it' : 'them'}, ${needsSignIn ? 'sign in again' : 'connect to the internet'} first.`,
     )
   }
+  if (refused > 0) {
+    const one = refused === 1
+    parts.push(
+      `${refused} finished ${one ? 'round' : 'rounds'} can’t be saved to your account, because our server didn’t accept ${one ? 'it' : 'them'}. Signing out deletes ${one ? 'it' : 'them'} for good. To keep a copy, use “Export backup” in Settings first.`,
+    )
+  }
   return {
     title:
-      unsaved > 0
+      unsaved + refused > 0
         ? 'Sign out and lose rounds?'
         : inProgress === 1
           ? 'Sign out and lose the round in progress?'

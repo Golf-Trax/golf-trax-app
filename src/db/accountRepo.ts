@@ -24,6 +24,7 @@ const ACCOUNT = 'account'
 const SESSION = 'session'
 const LAST = 'lastAccount'
 const ASK_AGAIN = 'askAgain'
+/** Its `at`: localStorage is believed only about sign-ins later than this. */
 const MOVED = 'signInMoved'
 const AUTH0 = 'auth0:'
 export const DELETION = 'deletion'
@@ -81,6 +82,17 @@ function tokenTime(text: string): number {
   return (Number(entry?.expiresAt) - (entry?.body?.expires_in ?? 0)) * 1000
 }
 
+/** How long before a token's expiry the SDK may already treat it as expired, and more. */
+const STRIPPED_EARLY_MS = 120_000
+
+/** Whether a token entry was certainly issued after `time`. */
+function issuedAfter(text: string, time: number): boolean {
+  const stripped =
+    parse<{ body?: { expires_in?: number } }>(text)?.body?.expires_in === undefined
+  // Stripped, it shows only its expiry. One stripped by `time` had expired by then.
+  return tokenTime(text) - (stripped ? STRIPPED_EARLY_MS : 0) > time
+}
+
 /**
  * Earlier versions left rounds made while signed in as `'local'` until they were
  * uploaded. `since` is a moment at which `userId` was signed in, and they still
@@ -96,16 +108,29 @@ async function adoptSince(userId: string, since: number): Promise<void> {
 }
 
 /**
- * Bring over what an earlier version left in localStorage, once. Removing it there
- * is as slow to reach the disk as everything else, so the `signInMoved` row, not
- * its absence, is what stops it from being believed again.
+ * Bring over what an earlier version left in localStorage. Removing it there is as
+ * slow to reach the disk as everything else, so the `signInMoved` row, not its
+ * absence, is what stops it from being believed again.
+ *
+ * After the move, old code can still sign somebody in (a rollback, or a tab left
+ * open). That is newer than what is here and replaces it. Every sign-in and
+ * sign-out here moves the mark, so an older copy that reappears never does.
  */
 export async function moveSignIn(): Promise<void> {
   const keys = oldKeys()
   if (keys.length === 0) return
   const old = new Map(keys.map((k) => [k, localStorage.getItem(k) ?? '']))
   await db.transaction('rw', db.linkState, db.rounds, async () => {
-    if (await db.linkState.get(MOVED)) return
+    const moved = await db.linkState.get(MOVED)
+    if (moved) {
+      const auth0 = [...old].filter(([key]) => key.startsWith(OLD.auth0Prefix))
+      const newer =
+        auth0.some(([key, text]) => accountInAuth0Entry(key, text)) &&
+        auth0.some(([, text]) => issuedAfter(text, moved.at))
+      if (!newer) return
+      await db.linkState.where('id').startsWith(AUTH0).delete()
+      await db.linkState.bulkDelete([SESSION, ASK_AGAIN])
+    }
     await put(MOVED, '1')
     const session = old.get(OLD.session)
     const saved = parse<Account>(session)
@@ -124,6 +149,8 @@ export async function moveSignIn(): Promise<void> {
     }
     const account = await signedInAccount()
     if (account) await adoptSince(account.userId, since)
+    // Undated, so after the first move there is no telling these from old copies.
+    if (moved) return
     const rest = [[OLD.last, LAST], [OLD.askAgain, ASK_AGAIN], [OLD.deletion, DELETION]]
     for (const [from, to] of rest) {
       const text = old.get(from)
@@ -152,6 +179,11 @@ export async function signedInAccount(): Promise<Account | null> {
   return typeof account?.userId === 'string' ? account : null
 }
 
+/** Whether the device says `userId` is signed in. Same conditions. */
+export async function isSignedIn(userId: string): Promise<boolean> {
+  return (await signedInAccount())?.userId === userId
+}
+
 /** The owner to give a round made now. Same conditions as {@link signedInAccount}. */
 export async function newRoundOwner(): Promise<string> {
   return (await signedInAccount())?.userId ?? 'local'
@@ -169,11 +201,17 @@ export async function forgetSignIn(userId?: string): Promise<void> {
   await db.linkState.bulkDelete([ACCOUNT, SESSION, LAST])
   await db.linkState.where('id').startsWith(AUTH0).delete()
   await put(ASK_AGAIN, '1')
+  await put(MOVED, '1')
 }
 
+/** Never rejects: signing in must still open when storage doesn't. */
 export async function mustAskForEmail(): Promise<boolean> {
-  await accountReady()
-  return (await get(ASK_AGAIN)) !== null
+  try {
+    await accountReady()
+    return (await get(ASK_AGAIN)) !== null
+  } catch {
+    return false
+  }
 }
 
 /** The account whose rounds were last settled on this device (`otherAccounts.ts`). */
@@ -198,6 +236,7 @@ export async function saveSession(account: Account, session: string): Promise<vo
   await db.transaction('rw', db.linkState, async () => {
     await put(ACCOUNT, JSON.stringify(account))
     await put(SESSION, session)
+    await put(MOVED, '1')
     await db.linkState.delete(ASK_AGAIN)
   })
 }
@@ -216,9 +255,15 @@ export async function renewSession(userId: string, session: string): Promise<boo
 
 // --- The website's: the Auth0 SDK's cache --------------------------------
 
-export async function readAuth0Entry(key: string): Promise<string | null> {
+/** An entry, and whose sign-in it was part of when read. */
+export async function readAuth0Entry(
+  key: string,
+): Promise<{ text: string | null; userId: string | null }> {
   await accountReady()
-  return get(AUTH0 + key)
+  return db.transaction('r', db.linkState, async () => ({
+    text: await get(AUTH0 + key),
+    userId: (await signedInAccount())?.userId ?? null,
+  }))
 }
 
 export async function auth0Keys(): Promise<string[]> {
@@ -228,31 +273,41 @@ export async function auth0Keys(): Promise<string[]> {
 }
 
 /**
- * Store one of the SDK's entries. Unless someone is signing in, only the account
- * already signed in may write: a token renewal that finishes after signing out
- * would otherwise sign them in again. Returns whether it named the account.
+ * Store one of the SDK's entries for `userId`. Only the account already signed in
+ * may write, unless this entry signs somebody in: a renewal that finishes after
+ * signing out would otherwise undo it, or put one person's tokens in another's
+ * sign-in. Returns whether it was stored.
  */
 export async function writeAuth0Entry(
   key: string,
   text: string,
+  userId: string | null,
   signingIn: boolean,
 ): Promise<boolean> {
   await accountReady()
   return db.transaction('rw', db.linkState, async () => {
     const named = accountInAuth0Entry(key, text)
-    const current = await signedInAccount()
-    if (!signingIn && (!current || (named && named.userId !== current.userId))) return false
+    const signsIn = signingIn && named !== null
+    if (!signsIn) {
+      const writer = named?.userId ?? userId
+      if (writer === null || !(await isSignedIn(writer))) return false
+    }
     await put(AUTH0 + key, text)
-    if (!named) return false
-    await put(ACCOUNT, JSON.stringify(named))
-    await db.linkState.delete(ASK_AGAIN)
+    if (named) await put(ACCOUNT, JSON.stringify(named))
+    if (signsIn) {
+      await put(MOVED, '1')
+      await db.linkState.delete(ASK_AGAIN)
+    }
     return true
   })
 }
 
-export async function removeAuth0Entry(key: string): Promise<void> {
+/** Remove an entry, unless somebody other than `userId` has signed in since. */
+export async function removeAuth0Entry(key: string, userId: string | null): Promise<void> {
   await accountReady()
   await db.transaction('rw', db.linkState, async () => {
+    const current = await signedInAccount()
+    if (userId && current && current.userId !== userId) return
     await db.linkState.delete(AUTH0 + key)
     if (key.endsWith('@@user@@')) await db.linkState.delete(ACCOUNT)
   })
