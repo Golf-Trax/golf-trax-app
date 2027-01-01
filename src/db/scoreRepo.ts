@@ -138,17 +138,21 @@ export function entryFromPatch(patch: Partial<HoleEntry>): ScoreEntry {
   return entry
 }
 
-/** Everything the watch should know, as the latest-value message (§5). */
+/**
+ * Everything the watch should know, as the latest-value message (§5). Finished
+ * rounds in `alsoList` are included however old they are.
+ */
 export async function buildPhoneMessage(
   activeId: string | null,
   now = Date.now(),
+  alsoList: ReadonlySet<string> = new Set(),
 ): Promise<PhoneMessage> {
   return transact(async () => {
     const ctx = await opContext(now)
     const stored = await db.rounds.toArray()
     const kept = new Set(stored.filter((r) => !r.deletedAt).map((r) => r.id))
     const live = stored
-      .filter((r) => isLive(r, now))
+      .filter((r) => isLive(r, now) || (r.status === 'complete' && !r.deletedAt && alsoList.has(r.id)))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
     const rounds: LinkRound[] = []
     for (const r of live) {

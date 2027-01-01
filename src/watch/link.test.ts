@@ -145,6 +145,42 @@ describe('messages from the watch', () => {
 })
 
 describe('messages to the watch', () => {
+  it('sends again when the watch lacks scores it was sent, but only once for each', async () => {
+    await enterHoleScore('r1', 1, { score: 5 })
+    await start()
+    const before = bridge.sent.length
+    bridge.arrive(fromWatch([]))
+    await link!.idle()
+    expect(bridge.sent).toHaveLength(before + 1)
+    expect(bridge.lastScores()).toEqual([[1, 5]])
+    bridge.arrive(fromWatch([]))
+    await link!.idle()
+    expect(bridge.sent).toHaveLength(before + 1)
+  })
+
+  it('tells a watch long out of touch that an old finished round is safe here', async () => {
+    await enterHoleScore('r1', 1, { score: 5 })
+    const old = new Date(Date.now() - 20 * 86_400_000).toISOString()
+    await db.rounds.update('r1', { status: 'complete', updatedAt: old })
+    await start()
+    expect(bridge.sent[bridge.sent.length - 1].rounds).toEqual([])
+    const ops = await db.scoreOps.toArray()
+    bridge.arrive(fromWatch(ops))
+    await link!.idle()
+    expect(bridge.lastScores()).toEqual([[1, 5]])
+  })
+
+  it('stops trying to send after a while, and starts again at the next change', async () => {
+    await start()
+    bridge.failPublish = Infinity
+    await enterHoleScore('r1', 1, { score: 5 })
+    await link!.idle()
+    bridge.failPublish = 0
+    await enterHoleScore('r1', 2, { score: 3 })
+    await link!.idle()
+    expect(bridge.lastScores().sort()).toEqual([[1, 5], [2, 3]])
+  })
+
   it('sends after a score, and the last one sent has every score', async () => {
     const l = await start()
     const before = bridge.sent.length
