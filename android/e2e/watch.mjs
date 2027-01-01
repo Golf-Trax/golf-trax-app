@@ -10,6 +10,7 @@
 //              finger can hit.
 //
 // SCORECORE is the folder `:scorecore:installDist` makes, whose core reads the journal.
+// FONT_SCALE is the system text size: 1 is normal, and Wear OS offers up to 1.24.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import path from 'node:path'
@@ -20,7 +21,8 @@ const [test, avd, apk, shots] = process.argv.slice(2)
 const scorecore = process.env.SCORECORE ?? path.resolve(import.meta.dirname, '../scorecore/build/install/scorecore')
 // Fail now rather than after the emulator has started.
 execFileSync('java', ['-version'], { stdio: 'ignore' })
-const watch = new Watch({ avd, shots, scorecore })
+const fontScale = Number(process.env.FONT_SCALE || 1)
+const watch = new Watch({ avd, shots, scorecore, fontScale })
 
 const ROUND = '5d1f7c1e-3b0a-4c53-9d52-0c8b6f0e7a11'
 const PARS = [4, 5, 3, 4, 4, 3, 5, 4, 4, 4, 5, 3, 4, 4, 3, 5, 4, 4]
@@ -270,6 +272,30 @@ function nothingAtTheRim(name) {
   check(lit === 0, `${name}: ${lit} lit pixels at or past the edge of the round screen`)
 }
 
+/**
+ * Text cut off by its cell leaves ink right at the cell's edge, whether the straight
+ * side or a round corner did it. `cells` are the nine cells of a hole not yet scored
+ * (the chosen cell of a scored one has a white border).
+ */
+function cellsWithCutText(p, cells, density) {
+  const at = cells.map(centre)
+  const pitch = at[1].x - at[0].x
+  const half = pitch / 2 - density // Each cell is drawn 1 dp inside its share.
+  const r = pitch / 3
+  return cells.filter((_, i) => {
+    let inked = 0
+    for (let dy = -half; dy <= half; dy++) {
+      for (let dx = -half; dx <= half; dx++) {
+        const out = Math.hypot(Math.max(Math.abs(dx) - half + r, 0), Math.max(Math.abs(dy) - half + r, 0))
+        const fromEdge = r - out
+        // Brighter than any cell's own colour.
+        if (fromEdge >= 0 && fromEdge < 1.5 * density && p.light(at[i].x + dx, at[i].y + dy) > 250) inked++
+      }
+    }
+    return inked > 0
+  })
+}
+
 /** The grid splits its whole area between its cells, so a cell's target is their spacing. */
 function gridFits(name, nodes) {
   const cells = cellsOf(nodes)
@@ -280,6 +306,8 @@ function gridFits(name, nodes) {
   const high = (at[3].y - at[0].y) / watch.density
   console.log(`${name}: each score is ${wide.toFixed(1)} x ${high.toFixed(1)} dp on a ${(watch.width / watch.density).toFixed(0)} dp screen`)
   check(Math.min(wide, high) >= MIN_TOUCH_DP - 0.5, `${name}: scores are smaller than ${MIN_TOUCH_DP} dp`)
+  const cut = cellsWithCutText(watch.pixels(), cells, watch.density)
+  check(cut.length === 0, `${name}: text is cut off in ${cut.map((c) => `"${c.own}"`).join(', ')}`)
   // Their corners are rounded by a third of their size.
   for (const c of cells) check(insideCircle(c, (c.x2 - c.x1) / 3), `${name}: "${c.own}" leaves the round screen`)
 }
@@ -287,17 +315,27 @@ function gridFits(name, nodes) {
 const places = (nodes) => nodes.map((n) => `${n.label}${n.y1}`).join()
 
 /**
- * A text's box is as wide as its column, so judge a single line by about what its
- * letters fill. The pictures show the rest.
+ * Whether the first and the last line are in view; reading a long text may take a
+ * scroll in between. A text's box is as wide as its column, so a single line is judged
+ * by about what its letters fill. The pictures show the rest.
  */
-function inked(n) {
-  if (n.clickable || n.y2 - n.y1 > 30 * watch.density) return n
-  const half = Math.min(n.x2 - n.x1, n.own.length * 9 * watch.density) / 2
-  return { ...n, x1: centre(n).x - half, x2: centre(n).x + half }
+function endsInView(n) {
+  const line = Math.min(n.y2 - n.y1, 24 * fontScale * watch.density)
+  const single = n.y2 - n.y1 <= 30 * fontScale * watch.density
+  const half = Math.min(n.x2 - n.x1, single ? n.own.length * 9 * fontScale * watch.density : Infinity) / 2
+  const box = { x1: centre(n).x - half, x2: centre(n).x + half }
+  // Centred text doesn't fill its box's corners.
+  return [
+    insideCircle({ ...box, y1: n.y1, y2: n.y1 + line }, line / 2),
+    insideCircle({ ...box, y1: n.y2 - line, y2: n.y2 }, line / 2),
+  ]
 }
 
-/** Scroll through a list: each item must come fully into view, with buttons big enough. */
-async function listFits(name) {
+/**
+ * Scroll through a list: each item must come fully into view, with buttons big enough.
+ * `expected` are starts of labels that must be among them.
+ */
+async function listFits(name, expected) {
   const items = new Map()
   let last = ''
   for (let tries = 0; tries < 20; tries++) {
@@ -309,18 +347,19 @@ async function listFits(name) {
   last = ''
   for (let tries = 0; tries < 60; tries++) {
     const nodes = await watch.sees(name, (all) => all.length > 0)
-    for (const n of nodes.filter((n) => n.own || n.clickable)) {
+    for (const n of nodes) {
       const inButton = !n.clickable && nodes.some((b) => b.clickable && b !== n && b.x1 <= n.x1 && b.x2 >= n.x2 && b.y1 <= n.y1 && b.y2 >= n.y2)
-      if (!n.label || inButton) continue
+      if (!(n.own || n.clickable) || !n.label || inButton) continue
       const size = [n.x2 - n.x1, n.y2 - n.y1].map((v) => v / watch.density)
-      const was = items.get(n.label) ?? { button: n.clickable, wide: 0, high: 0, seen: false }
-      // Buttons have round ends, and centred text doesn't fill its box's corners.
-      const corner = (Math.min(...size, n.clickable ? MIN_TOUCH_DP : 34) * watch.density) / 2
+      const was = items.get(n.label) ?? { button: n.clickable, wide: 0, high: 0, top: false, bottom: false }
+      const whole = () => insideCircle(n, (Math.min(...size, MIN_TOUCH_DP) * watch.density) / 2)
+      const [top, bottom] = n.clickable ? Array(2).fill(whole()) : endsInView(n)
       items.set(n.label, {
         ...was,
         wide: Math.max(was.wide, size[0]),
         high: Math.max(was.high, size[1]),
-        seen: was.seen || insideCircle(inked(n), corner),
+        top: was.top || top,
+        bottom: was.bottom || bottom,
       })
     }
     const now = places(nodes)
@@ -328,12 +367,17 @@ async function listFits(name) {
     last = now
     await watch.drag(-45)
   }
-  for (const [label, { button, wide, high, seen }] of items) {
+  // At the edge of the screen only the words still in view are reported, so a row also
+  // turns up as "12 Par 3" or "no score". Those are not rows of their own.
+  for (const [label, { button }] of items) {
+    if (button && [...items].some(([l, i]) => i.button && l !== label && ` ${l} `.includes(` ${label} `))) items.delete(label)
+  }
+  for (const [label, { button, wide, high, top, bottom }] of items) {
     console.log(`${name}: ${button ? 'button' : 'text'} "${label}" ${wide.toFixed(0)} x ${high.toFixed(0)} dp`)
-    check(seen, `${name}: "${label}" never fits inside the round screen`)
+    check(top && bottom, `${name}: "${label}" never fits inside the round screen`)
     if (button) check(Math.min(wide, high) >= MIN_TOUCH_DP - 0.5, `${name}: button "${label}" is ${wide.toFixed(0)} x ${high.toFixed(0)} dp`)
   }
-  check([...items.values()].some((i) => i.seen), `${name}: nothing was found on it`)
+  for (const start of expected) check([...items.keys()].some((l) => l.startsWith(start)), `${name}: "${start}" is missing`)
 }
 
 async function screens() {
@@ -341,7 +385,7 @@ async function screens() {
   await watch.install(apk)
   await watch.openApp('the waiting screen', (nodes) => nodes.some((n) => n.own === 'No round yet'))
   watch.picture('1-waiting')
-  await listFits('Waiting')
+  await listFits('Waiting', ['No round yet', 'Start a round'])
 
   // The back nine: two-digit holes make the longest heading.
   await watch.phoneSays(fromPhone('back9'), () => isHole(10)(watch.look()))
@@ -381,11 +425,11 @@ async function screens() {
 
   await openMore(12)
   watch.picture('6-more')
-  await listFits('More')
+  await listFits('More', ['Other score', 'All holes 7 to play', 'Back to hole 12'])
   await watch.tapItem('Other score')
   await watch.seesText('Putts')
   watch.picture('7-other-score')
-  await listFits('Other score')
+  await listFits('Other score', ['Score blank', 'Score, one less', 'Score, one more', 'Putts blank', 'Putts, one less', 'Putts, one more', 'Back'])
   await watch.tapItem('Back')
   await onHole(12)
 
@@ -396,11 +440,11 @@ async function screens() {
   await watch.tapItem('All holes')
   await watch.seesText('12 Par 3')
   watch.picture('8-all-holes')
-  await listFits('All holes')
+  await listFits('All holes', [...PARS.slice(9).map((par, i) => `${i + 10} Par ${par} `), 'Finish round'])
   await watch.tapItem('10 Par 4')
   await watch.seesText('which is right?')
   watch.picture('9-two-scores')
-  await listFits('Two scores')
+  await listFits('Two scores', ['Score: which is right?', 'Watch 5', 'Phone 4', 'Enter another score'])
   await watch.tapItem('Phone 4')
   await watch.seesText('10 Par 4')
   const settled = watch.stored(ROUND)
@@ -411,11 +455,11 @@ async function screens() {
   await watch.tapItem('Finish round')
   await watch.seesText('No score on holes')
   watch.picture('10-finish-early')
-  await listFits('Finish early')
+  await listFits('Finish early', ['No score on holes', 'Finish anyway', 'Keep playing'])
   await watch.tapItem('Finish anyway')
   await watch.seesText('Round finished')
   watch.picture('11-finished')
-  await listFits('Finished')
+  await listFits('Finished', ['Round finished', '11 (+2)', 'Saved on', 'Fix a score'])
   assert.equal(watch.stored(ROUND).done, true)
 
   assert(problems.length === 0, `${problems.length} things don't fit or are too small:\n${problems.join('\n')}`)

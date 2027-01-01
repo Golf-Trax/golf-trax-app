@@ -50,8 +50,13 @@ import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.wear.compose.material3.Text
 import app.golftrax.scorecore.ScoreEntry
@@ -126,7 +131,7 @@ fun HoleScreen(card: Card, hole: HoleCard, model: RoundViewModel) {
 
 @Composable
 private fun StripText(text: String, color: Color) {
-    Text(text, color = color, fontSize = fitted(12, 14.dp), maxLines = 1, softWrap = false)
+    CellText(AnnotatedString(text), color, fitted(14, 15.dp))
 }
 
 @Composable
@@ -234,20 +239,28 @@ private fun Cell(hole: HoleCard, score: Int, putts: Int, size: Dp, pressed: Bool
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        // The name needs a third line, which fits from about 224dp up; the row
-        // for par is green on every size.
-        if (size >= 56.dp) {
-            Text(scoreName(score, hole.par), color = ink, fontSize = fitted(12, 13.dp), maxLines = 1, softWrap = false)
-        }
-        Text(
-            "$score",
-            color = ink,
-            fontSize = fitted(20, if (size >= 56.dp) 20.dp else 22.dp),
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
+        // There is room above for the name from about 224dp up; the row for par is
+        // green on every size.
+        if (size >= 56.dp) CellText(AnnotatedString(scoreName(score, hole.par)), ink, fitted(12, 12.dp))
+        // Two figures need more width than one.
+        val wide = score > 9
+        val figure = if (wide) fitted(19, 19.dp) else fitted(23, 25.dp)
+        val small = if (wide) fitted(13, 13.dp) else fitted(16, 17.dp)
+        CellText(
+            buildAnnotatedString {
+                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append("$score") }
+                withStyle(SpanStyle(fontSize = small)) { append(" ${putts}p") }
+            },
+            ink,
+            figure,
         )
-        Text(puttsText(putts), color = ink, fontSize = fitted(12, 13.dp), maxLines = 1, softWrap = false)
     }
+}
+
+/** One line, no taller than its letters: the theme's line height is too much for a cell. */
+@Composable
+private fun CellText(text: AnnotatedString, color: Color, size: TextUnit) {
+    Text(text, color = color, fontSize = size, lineHeight = size * 1.2f, maxLines = 1, softWrap = false)
 }
 
 /** Where the three rows are in the range, drawn on the right edge beside the middle row. */

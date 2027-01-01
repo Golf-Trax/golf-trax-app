@@ -62,8 +62,9 @@ export class Watch {
   width = 0
   density = 0
 
-  constructor({ avd, shots, scorecore }) {
-    Object.assign(this, { avd, shots, scorecore })
+  /** `fontScale` is the system's text size; 1 is normal. */
+  constructor({ avd, shots, scorecore, fontScale = 1 }) {
+    Object.assign(this, { avd, shots, scorecore, fontScale })
     mkdirSync(shots, { recursive: true })
   }
 
@@ -111,6 +112,7 @@ export class Watch {
     await until('the settings to be taken', () => {
       this.adb('shell', 'svc', 'power', 'stayon', 'true')
       this.linger(true)
+      this.adb('shell', 'settings', 'put', 'system', 'font_scale', `${this.fontScale}`)
       return this.adb('shell', 'settings', 'get', 'secure', 'accessibility_interactive_ui_timeout_ms') === `${LINGER_MS}`
     })
   }
@@ -179,8 +181,17 @@ export class Watch {
     try {
       // Play services may still be starting.
       await until('Play services to take the message', () => (send(), true), 60_000)
-      await until('the message to arrive through Play services', arrived, 45_000)
-      console.log('The round came through Play services, as from a phone')
+      try {
+        await until('the message to arrive by itself', arrived, 20_000)
+        console.log('The message came through Play services by itself, as from a phone')
+      } catch {
+        // A watch may not be told of what was written on it. Opening the app reads it too.
+        this.adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
+        await sleep(2000)
+        this.adb('shell', 'am', 'start', '-n', ACTIVITY)
+        await until('the message to be read on opening the app', arrived, 45_000)
+        console.log('The message came through Play services when the app was opened again')
+      }
     } catch (err) {
       console.log(`::warning::Play services did not deliver (${err.message}: ${err.cause?.message ?? ''}). Handing the message to the store directly.`)
       send('--ez', 'direct', 'true')
