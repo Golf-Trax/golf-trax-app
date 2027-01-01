@@ -44,7 +44,7 @@ export function ShareSheet({ round, onClose }: ShareSheetProps) {
 
   async function onShare() {
     if (state.kind !== 'ready') return
-    const result = await shareLink(round, state.url)
+    const result = await shareLink(round, state.url, state.highlightKind)
     if (result === 'copied') setNotice({ kind: 'ok', message: 'Link copied to clipboard.' })
     else if (result === 'failed') setNotice({ kind: 'bad', message: 'Could not copy the link.' })
     else setNotice({ kind: 'none' })
@@ -113,6 +113,12 @@ export function ShareSheet({ round, onClose }: ShareSheetProps) {
                 </div>
               )}
             </div>
+
+            {state.kind === 'ready' && state.replaced && (
+              <p className="mt-3 text-center text-xs text-slate-500">
+                Your card has changed, so this is a new link. The old link still shows the old card.
+              </p>
+            )}
 
             <div className="mt-4 space-y-2">
               {state.kind === 'error' && state.retryable && (

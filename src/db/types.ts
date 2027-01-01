@@ -157,4 +157,11 @@ export interface ShareRecord {
    */
   revokeToken: string
   createdAt: string
+  /**
+   * What the card was drawn from. A card never changes once published, so a
+   * mismatch means the link is stale. Absent on links made before this field.
+   */
+  snapshot?: string
+  /** Replaced links, kept because their revoke tokens exist nowhere else. */
+  previous?: { shareId: string; revokeToken: string }[]
 }

@@ -12,13 +12,13 @@
  *    after every round trains people to dismiss it, and asks them to broadcast
  *    rounds they aren't proud of.
  *
- * No Dexie, no network, no React — this is the unit-tested correctness core,
- * and `api/src/share-card.js` is its JS port (see that file's parity note).
+ * No Dexie, no network, no React — this is the unit-tested correctness core.
+ * The server only draws and validates what is built here; there is no JS port
+ * of these rules to keep in step.
  */
 import type { Round } from '@/db/types'
 import { computeTotals, computeRoundStats, ROUND_LENGTH_LABEL } from './round'
 import { scoreTone } from './scorecard'
-import { roundScore, handicapEstimate } from './stats'
 
 export type HighlightKind = 'personal-best' | 'beat-average' | 'milestone'
 
@@ -56,46 +56,59 @@ export function isShareable(round: Round): boolean {
 /**
  * Why this round is worth posting, or null if it isn't especially.
  *
- * `history` should be the user's completed rounds, newest-first, INCLUDING
- * `round` itself — that matches what `getCompletedRounds()` returns, so callers
- * don't have to do any filtering dance.
+ * `history` is every completed round on the device, in any order, and may
+ * include `round` itself — what `getCompletedRounds()` returns.
+ *
+ * The badge is read by strangers, possibly long after the round, so each claim
+ * has to be true on the day it is published:
+ *  - "first": no other saved round (partial ones included) was played earlier.
+ *  - "best": beats every other fully scored round of the same length, including
+ *    ones played since, and at least one of those was played before it.
+ *  - "average": over up to 10 same-length rounds played BEFORE this one, in
+ *    strokes actually taken, never rounded up.
+ * Lengths are never mixed: doubling a 9-hole score is not an 18-hole round.
  *
  * Order matters: a personal best is a better brag than beating your average,
  * and both beat a scoring milestone.
  */
 export function shareHighlight(round: Round, history: Round[]): Highlight | null {
-  const current = roundScore(round)
-  if (current === null || !isShareable(round)) return null
+  if (!isShareable(round)) return null
 
-  const others = history.filter((r) => r.id !== round.id && computeTotals(r.holes).isComplete)
+  const others = history.filter(
+    (r) => r.id !== round.id && r.status === 'complete' && !r.deletedAt,
+  )
+  // A tie on the timestamp counts as earlier: claim less when unsure.
+  const playedBefore = (r: Round) => r.date <= round.date
 
-  // First completed round ever — there's no baseline to beat, so the milestone
-  // IS that they finished one. Without this, a new user's very first card is
-  // the one round guaranteed to have no badge.
-  if (others.length === 0) {
+  // Without this, a new user's very first card is the one round guaranteed to
+  // have no badge.
+  if (!others.some(playedBefore)) {
     return { kind: 'milestone', text: 'First round tracked' }
   }
 
-  const bestOther = others
-    .map(roundScore)
-    .filter((s): s is NonNullable<typeof s> => s !== null)
-    .reduce<number | null>((best, s) => (best === null || s.vsPar18 < best ? s.vsPar18 : best), null)
+  const holeCount = round.holes.length
+  const vsPar = computeTotals(round.holes).vsPar
+  const comparable = others.filter(
+    (r) => r.holes.length === holeCount && computeTotals(r.holes).isComplete,
+  )
+  const earlier = comparable.filter(playedBefore).sort((a, b) => b.date.localeCompare(a.date))
+  // Only name the length when the golfer has rounds of another one.
+  const length = others.some((r) => r.holes.length !== holeCount) ? `${holeCount}-hole ` : ''
 
-  if (bestOther !== null && current.vsPar18 < bestOther) {
-    return { kind: 'personal-best', text: 'Your best round yet' }
+  if (earlier.length > 0 && comparable.every((r) => vsPar < computeTotals(r.holes).vsPar)) {
+    return { kind: 'personal-best', text: `Your best ${length}round yet` }
   }
 
-  // Compare against the rolling average of the PREVIOUS rounds, not one that
-  // includes this round — otherwise a good round drags the average toward
-  // itself and undersells the improvement.
-  const baseline = handicapEstimate(others)
-  if (baseline !== null) {
-    const better = baseline.value - current.vsPar18
-    if (better >= 1) {
-      const strokes = Math.round(better)
+  const sample = earlier.slice(0, 10)
+  if (sample.length >= 2) {
+    const total = sample.reduce((sum, r) => sum + computeTotals(r.holes).vsPar, 0)
+    const strokes = Math.floor(total / sample.length - vsPar + 1e-9)
+    if (strokes >= 1) {
+      // "Your average" would read as today's average on an old round.
+      const previous = others.some((r) => !playedBefore(r)) ? 'previous ' : ''
       return {
         kind: 'beat-average',
-        text: `${strokes} better than your ${baseline.sampleSize}-round average`,
+        text: `${strokes} better than your ${previous}${sample.length}-round ${length}average`,
       }
     }
   }
@@ -118,6 +131,16 @@ export function shareHighlight(round: Round, history: Round[]): Highlight | null
 }
 
 /**
+ * The card prints the date in UTC, so send noon UTC on the day the golfer saw:
+ * an evening round west of Greenwich would otherwise be dated the next day.
+ */
+function calendarDate(iso: string): string {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  return new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), 12)).toISOString()
+}
+
+/**
  * The snapshot the card is rendered from.
  *
  * Stats are omitted entirely rather than sent as nulls when they weren't
@@ -132,7 +155,7 @@ export function buildShareCard(round: Round, history: Round[]): ShareCardSnapsho
   const snapshot: ShareCardSnapshot = {
     course: round.courseName,
     tee: `${round.teeName} tees`,
-    date: round.date,
+    date: calendarDate(round.date),
     pars: round.holes.map((h) => h.par),
     scores: round.holes.map((h) => h.score ?? 0),
     holeNumbers: round.holes.map((h) => h.holeNumber),
@@ -143,7 +166,9 @@ export function buildShareCard(round: Round, history: Round[]): ShareCardSnapsho
     snapshot.fairways = { hit: stats.fairwaysHit, opp: stats.fairwayOpportunities }
   }
   if (stats.girKnown > 0) snapshot.gir = { hit: stats.girHit, opp: stats.girKnown }
-  if (stats.puttsKnown > 0) {
+  // The server averages the total over every hole, so a part-tracked total
+  // would print a far-too-low figure.
+  if (stats.puttsKnown === round.holes.length) {
     snapshot.putts = {
       total: stats.totalPutts,
       avg: (stats.totalPutts / stats.puttsKnown).toFixed(1),

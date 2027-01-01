@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Round } from '@/db/types'
-import { buildShareCard, shareHighlight, shareTitle } from '@/domain/shareCard'
+import {
+  buildShareCard,
+  shareHighlight,
+  shareTitle,
+  type HighlightKind,
+} from '@/domain/shareCard'
+import { getCompletedRounds } from '@/db/roundsRepo'
 import { getShareForRound, saveShare } from '@/db/sharesRepo'
 import { createShare, ShareError } from '@/api/shareApi'
 import { trackEvent } from '@/analytics/gtag'
@@ -8,7 +14,14 @@ import { trackEvent } from '@/analytics/gtag'
 export type ShareState =
   | { kind: 'idle' }
   | { kind: 'creating' }
-  | { kind: 'ready'; url: string; imageUrl: string }
+  | {
+      kind: 'ready'
+      url: string
+      imageUrl: string
+      highlightKind: HighlightKind | 'none'
+      /** True when this link replaces one whose card had gone out of date. */
+      replaced: boolean
+    }
   | { kind: 'error'; message: string; retryable: boolean }
 
 /**
@@ -19,8 +32,9 @@ export type ShareState =
  * for rounds nobody shares would both waste records and fail at the worst
  * moment.
  *
- * An already-shared round reuses its stored link rather than minting a second
- * one, so reopening an old round from history doesn't orphan share documents.
+ * An already-shared round reuses its stored link while the card it would draw is
+ * unchanged, so reopening an old round from history doesn't orphan share
+ * documents. Once the score or badge differs, a new link is made.
  */
 export function useShare(round: Round | undefined) {
   const [state, setState] = useState<ShareState>({ kind: 'idle' })
@@ -49,19 +63,32 @@ export function useShare(round: Round | undefined) {
     started.current = true
     setState({ kind: 'creating' })
 
-    const existing = await getShareForRound(round.id)
-    if (existing) {
-      if (alive.current) {
-        setState({ kind: 'ready', url: existing.url, imageUrl: existing.imageUrl })
-      }
-      return
-    }
-
     try {
-      // History is only needed for the highlight badge; the caller passes the
-      // round itself in the list, matching getCompletedRounds().
-      const snapshot = buildShareCard(round, [round])
-      const created = await createShare(snapshot)
+      // Read here, not at render: nothing is published until history is loaded,
+      // and first paint never waits for it.
+      const history = await getCompletedRounds()
+      const latest = history.find((r) => r.id === round.id) ?? round
+      const card = buildShareCard(latest, history)
+      const snapshot = JSON.stringify(card)
+      const highlightKind = shareHighlight(latest, history)?.kind ?? 'none'
+
+      const existing = await getShareForRound(round.id)
+      if (existing && existing.snapshot === snapshot) {
+        if (alive.current) {
+          const { url, imageUrl } = existing
+          setState({ kind: 'ready', url, imageUrl, highlightKind, replaced: false })
+        }
+        return
+      }
+
+      const created = await createShare(card)
+      // The old link stays up (it may already be posted), so keep its token.
+      const previous = existing
+        ? [
+            ...(existing.previous ?? []),
+            { shareId: existing.shareId, revokeToken: existing.revokeToken },
+          ]
+        : undefined
       await saveShare({
         id: round.id,
         shareId: created.shareId,
@@ -69,9 +96,12 @@ export function useShare(round: Round | undefined) {
         imageUrl: created.imageUrl,
         revokeToken: created.revokeToken,
         createdAt: new Date().toISOString(),
+        snapshot,
+        previous,
       })
       if (alive.current) {
-        setState({ kind: 'ready', url: created.url, imageUrl: created.imageUrl })
+        const { url, imageUrl } = created
+        setState({ kind: 'ready', url, imageUrl, highlightKind, replaced: Boolean(existing) })
       }
     } catch (err) {
       // Allow a retry — this is the one path that may run publish again.
@@ -100,8 +130,10 @@ export function useShare(round: Round | undefined) {
 export async function shareLink(
   round: Round,
   url: string,
+  // Passed in rather than re-read: an await here could cost the tap's user
+  // activation, which navigator.share requires.
+  highlightKind: HighlightKind | 'none',
 ): Promise<'shared' | 'copied' | 'dismissed' | 'failed'> {
-  const highlight = shareHighlight(round, [round])
   // Non-identifying dimensions only — no round/course ids reach GA (mirrors
   // the rule at the round_started / round_completed call sites).
   const track = (target: string) =>
@@ -109,7 +141,7 @@ export async function shareLink(
       round_length: round.roundLength,
       hole_count: round.holes.length,
       share_target: target,
-      highlight_kind: highlight?.kind ?? 'none',
+      highlight_kind: highlightKind,
     })
 
   if (typeof navigator !== 'undefined' && navigator.share) {

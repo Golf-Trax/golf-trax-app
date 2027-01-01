@@ -1,7 +1,12 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { getRound, finalizeRound, updateHoleInRound } from '@/db/roundsRepo'
+import {
+  getRound,
+  finalizeRound,
+  updateHoleInRound,
+  getCompletedRounds,
+} from '@/db/roundsRepo'
 import { triggerSync } from '@/sync/controller'
 import { trackEvent } from '@/analytics/gtag'
 import { computeTotals, ROUND_LENGTH_LABEL } from '@/domain/round'
@@ -33,6 +38,8 @@ export function RoundSummaryPage() {
   // which look identical once the round is complete.
   const [justSaved, setJustSaved] = useState(false)
   const [shareOpen, setShareOpen] = useState(false)
+  // Only the "Round saved" callout needs history, so first paint never reads it.
+  const history = useLiveQuery(() => (justSaved ? getCompletedRounds() : undefined), [justSaved])
 
   const [loaded, setLoaded] = useState(false)
   useEffect(() => {
@@ -78,9 +85,8 @@ export function RoundSummaryPage() {
   const totals = computeTotals(round.holes)
   const isComplete = round.status === 'complete'
   // Only fully-scored rounds can be shared — the card has no room to caveat a
-  // half-played round. `[round]` is the history list; a full history would only
-  // sharpen the badge wording, and loading it here would block first paint.
-  const highlight = shareable ? shareHighlight(round, [round]) : null
+  // half-played round. No badge is shown until history has loaded.
+  const highlight = shareable && history ? shareHighlight(round, history) : null
   const vsParLabel =
     totals.vsPar === 0 ? 'E' : totals.vsPar > 0 ? `+${totals.vsPar}` : `${totals.vsPar}`
   const playedDate = new Intl.DateTimeFormat(undefined, {

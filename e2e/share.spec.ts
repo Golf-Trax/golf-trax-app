@@ -106,6 +106,36 @@ test.describe('Share a finished round', () => {
     expect(calls).toHaveLength(1)
   })
 
+  test('the badge is judged against earlier rounds, not just this one', async ({ page }) => {
+    const calls = await stubShare(page)
+    await seedRound(page, { id: 'older', status: 'complete', date: '2026-08-01T12:00:00.000Z', over: 2 })
+    await seedRound(page, { id: ROUND_ID, status: 'draft' })
+    await page.goto(`/round/${ROUND_ID}/summary`)
+
+    await page.getByRole('button', { name: 'Save round' }).click()
+    await expect(page.getByText('Your best round yet. Worth sharing?')).toBeVisible()
+    await page.getByRole('button', { name: 'Share this round' }).click()
+
+    await expect(page.getByAltText('Your round card')).toBeVisible()
+    expect(calls[0]).toMatchObject({ badgeText: 'Your best round yet' })
+  })
+
+  test('a round edited after sharing gets a fresh link', async ({ page }) => {
+    const calls = await stubShare(page)
+    await seedRound(page, { id: ROUND_ID, status: 'complete' })
+    await page.goto(`/round/${ROUND_ID}/summary`)
+    await page.getByRole('button', { name: 'Share', exact: true }).click()
+    await expect(page.getByAltText('Your round card')).toBeVisible()
+    await page.getByRole('button', { name: 'Close' }).click()
+
+    await seedRound(page, { id: ROUND_ID, status: 'complete', over: 2 })
+    await page.goto(`/round/${ROUND_ID}/summary`)
+    await page.getByRole('button', { name: 'Share', exact: true }).click()
+
+    await expect(page.getByText(/this is a new link/)).toBeVisible()
+    expect(calls).toHaveLength(2)
+  })
+
   test('offline says so rather than spinning forever', async ({ page, context }) => {
     await stubShare(page)
     await seedRound(page, { id: ROUND_ID, status: 'complete' })
