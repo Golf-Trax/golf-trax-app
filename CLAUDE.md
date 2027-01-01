@@ -104,6 +104,13 @@ Code is organized by responsibility, and the dependency direction matters:
 - **`src/features/`** — one folder per screen/flow (home, course-search,
   round-entry, round-summary, history, stats, settings, onboarding).
 
+`src/main.tsx` is a thin entry (SW registration + deferred analytics); it renders
+`src/AppRoot.tsx`, which mounts the router immediately and — in a sync-enabled
+build — loads the Auth0 SDK lazily in a **sibling** subtree (`auth/Auth0Root.tsx`)
+that reports its `AuthValue` up into an always-mounted `AuthContext.Provider`.
+This keeps the heavy, first-paint-irrelevant SDK off the critical render path
+without remounting the router. See the PWA/perf notes and `docs/PERF.md`.
+
 ### Data model
 
 `Round` (`src/db/types.ts`) is the central entity. A round **snapshots** the
@@ -132,8 +139,14 @@ production build (`config.ts`). Unset → the whole surface is inert, `gtag.js`
 never loads, and nothing leaves the device, so `npm run dev`, Vitest, and
 Playwright never touch real metrics. In CI the id is set **only on push-to-main**,
 not on PR preview builds (`azure-static-web-apps.yml`), so preview traffic never
-lands in the production property. `initAnalytics()` / `startPageTracking()` are
-wired once in `main.tsx`; page views fire on route changes and are collapsed to
+lands in the production property. `initAnalytics()` and `startPageTracking()` are
+wired once in `main.tsx` and run **synchronously**: `initAnalytics()` installs the
+`gtag`/`dataLayer` command queue (an in-memory shim — no network or parse cost),
+so page views and custom events are captured from the first interaction. Only
+**`loadGtagScript()` (the `gtag.js` script — the largest resource and the longest
+main-thread task) is deferred to the first idle window** so it doesn't compete
+with first paint / LCP; gtag.js replays the queued commands in order once it
+loads. Page views fire on route changes and are collapsed to
 **route patterns** (`toRoutePattern` → `/round/:roundId`) so opaque round/course
 ids never reach Google. Any path without an explicit rule still has id-looking
 segments (uuid / numeric / hex / digit-bearing token) collapsed to `:id` as a
@@ -184,14 +197,16 @@ Two property-side requirements the code can't enforce:
   otherwise GA fires its own `page_view` on `pushState` using the raw URL,
   re-introducing the id and double-counting.
 - The custom event params above (`round_length`, `hole_count`, `holes_entered`,
-  `is_complete`, `total_score`, `vs_par`, `rounds_saved`, `is_permanent`) only
-  show up in standard reports and explorations once each is registered under
+  `is_complete`, `total_score`, `vs_par`, `rounds_saved`, `is_permanent`, plus
+  `share_target` and `highlight_kind` from `round_shared`) only show up in
+  standard reports and explorations once each is registered under
   **Admin → Custom definitions** — text params (`round_length`, `is_complete`,
-  `is_permanent`) as custom dimensions, numeric ones (`hole_count`,
-  `holes_entered`, `total_score`, `vs_par`, `rounds_saved`) as custom metrics.
-  Until then they're visible only in DebugView/Realtime and the BigQuery export,
-  and registration is **not** retroactive — data collected before a definition
-  exists is not backfilled.
+  `is_permanent`, `share_target`, `highlight_kind`) as custom dimensions, numeric
+  ones (`hole_count`, `holes_entered`, `total_score`, `vs_par`, `rounds_saved`)
+  as custom metrics. Until then they're visible only in DebugView/Realtime and
+  the BigQuery export, and registration is **not** retroactive — data collected
+  before a definition exists is not backfilled. Register a param BEFORE the
+  feature that emits it ships, or its first weeks of data are unrecoverable.
 
 ### Sync engine (Phase 2) — client/server lockstep
 
@@ -268,13 +283,46 @@ for pinned home-screen installs. Runtime caching (`NetworkFirst`) is scoped
 GET could serve one account's data to another on a shared device. Keep that scope
 narrow if you edit the workbox config. The SW is disabled in dev.
 
+**The navigation fallback is a second routing layer, and it outranks Azure.**
+`navigateFallback` defaults to `index.html`, which makes the SW answer *every*
+same-origin navigation from its precache — before the request can reach SWA, so
+excluding a path in `staticwebapp.config.json` alone does nothing once the SW is
+controlling the page. Any server-rendered path must therefore be listed in
+**both** places: `navigationFallback.exclude` there and
+`NAVIGATION_FALLBACK_DENYLIST` in `src/pwa/navigationDenylist.ts` (wired into the
+workbox config; `src/pwa/navigationDenylist.test.ts` guards the pairing). That
+bit `/r/{shareId}`: the SWA config was right, the SW had no denylist, so anyone
+who had already opened the app got the shell and a router 404 for a share link —
+while crawlers, which run no service worker, saw the real card and made the
+feature look healthy. Note what a denylist fix can and cannot reach: a client
+still running the OLD worker gets that build's precached shell and entry chunk,
+so it keeps 404ing until `autoUpdate` activates the new worker and reloads — no
+SPA-side route can rescue it, because the route isn't in the shell being served.
+`/r/:shareId` does have an SPA route (`SharedRoundPage`), but as insurance
+against the denylist regressing, not as a migration path.
+
 ### Routing
 
 `src/router.tsx`: bottom-nav tabs (Home / Rounds / Stats) and the course-search
 flow render inside `AppLayout`; the focused round-entry and round-summary flows
 are top-level full-screen routes (no bottom tabs) to maximize on-course space.
-`StatsPage` is lazy-loaded because it pulls in Recharts — keep the core on-course
-flow off that chunk.
+`/r/:shareId` is also top-level, but it is a **fallback** — the backend normally
+renders that path (see the PWA note above), and the SPA reaches it only if the
+shell gets served there anyway, which the denylist is what prevents.
+
+**Code-splitting:** the round-start flow (course search / setup / manual) and the
+peripheral routes (rounds history, settings, stats) are `React.lazy`-loaded via
+the `lazyRoute(id, element)` helper, which wraps each in a **per-route-keyed**
+`ErrorBoundary` (reload on a failed chunk) + `Suspense`. The key matters: React
+Router renders route elements into the Outlet unkeyed, so without it a failed
+chunk on one route would leave the error screen stuck on the next. `StatsPage` in
+particular keeps Recharts off the core flow. The round-start flow supports offline
+(cached-course search, network-free manual entry), but reaching it offline
+requires a prior online session — which is also when the SW precaches its chunks —
+so the first-session chunk-fetch risk is bounded. The **core on-course routes —
+`HomePage`, `RoundEntryPage`, `RoundSummaryPage` — stay eager in the entry chunk
+on purpose**: they must work offline from a cold first launch (before the SW
+controls the page), so they can't hang on a chunk fetch. Don't lazy-load them.
 
 ## Reference docs
 

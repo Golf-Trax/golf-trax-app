@@ -34,24 +34,25 @@ test.describe('Cloud prompt after saving a round', () => {
     await expect(dialog.getByRole('button', { name: 'Don’t ask again' })).toBeHidden()
   })
 
-  test('"Not now" dismisses and carries on to the round list', async ({ page }) => {
+  test('"Not now" dismisses and stays on the saved round', async ({ page }) => {
     await playAndSaveRound(page)
 
     await page.getByRole('button', { name: 'Not now' }).click()
 
     await expect(page.getByRole('dialog')).toBeHidden()
-    await expect(page).toHaveURL(/\/rounds$/)
+    await expect(page.getByText('Round saved')).toBeVisible()
+    await expect(page).toHaveURL(/\/summary$/)
   })
 
   test('does not re-ask on the very next round', async ({ page }) => {
     await playAndSaveRound(page)
     await page.getByRole('button', { name: 'Not now' }).click()
-    await expect(page).toHaveURL(/\/rounds$/)
+    await expect(page.getByRole('dialog')).toBeHidden()
 
     // Second round → count is 2, not a milestone.
     await playAndSaveRound(page)
 
-    await expect(page).toHaveURL(/\/rounds$/)
+    await expect(page.getByText('Round saved')).toBeVisible()
     await expect(page.getByRole('dialog')).toBeHidden()
   })
 
@@ -59,7 +60,7 @@ test.describe('Cloud prompt after saving a round', () => {
     for (let i = 0; i < 2; i++) {
       await playAndSaveRound(page)
       if (i === 0) await page.getByRole('button', { name: 'Not now' }).click()
-      await expect(page).toHaveURL(/\/rounds$/)
+      await expect(page.getByText('Round saved')).toBeVisible()
     }
 
     // Third round → the second milestone.

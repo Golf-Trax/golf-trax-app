@@ -3,7 +3,7 @@ import { describe, it, expect } from 'vitest'
 import Dexie from 'dexie'
 
 /**
- * Guards the `version(4)` upgrade in `db.ts` against a database that already
+ * Guards the `version(4)` and `version(5)` upgrades in `db.ts` against a database that already
  * exists on a user's device at v3 — the case a fresh-install test can't reach.
  * Adding a version block wrongly (a changed store spec, a missing table in the
  * repeated map) surfaces here as a failed open or lost rows rather than as a
@@ -54,24 +54,25 @@ async function seedV3Database() {
   legacy.close()
 }
 
-describe('Dexie v3 → v4 upgrade', () => {
-  it('opens an existing v3 database, keeps its data, and adds the prefs table', async () => {
+describe('Dexie v3 → v5 upgrade', () => {
+  it('opens an existing v3 database, keeps its data, and adds the shares and prefs tables', async () => {
     await seedV3Database()
 
     // Imported only after the legacy database exists, so the singleton opens
-    // against v3 data rather than creating an empty v4 store first.
+    // against v3 data rather than creating an empty v5 store first.
     //
     // This leans on Vitest's per-file isolation (the default): a fresh module
     // registry and a fresh fake-indexeddb per file are what let the import land
     // *after* the seed. Under `isolate: false` another file could already have
-    // imported and opened `./db` at v4, and this would stop testing an upgrade.
+    // imported and opened `./db` at v5, and this would stop testing an upgrade.
     // If that setting ever changes, this test needs rethinking rather than
     // patching — an assertion here that quietly stops exercising the migration
     // is worse than no assertion.
     const { db } = await import('./db')
     await db.open()
 
-    expect(db.verno).toBe(4)
+    expect(db.verno).toBe(5)
+    expect(await db.shares.count()).toBe(0)
 
     // Nothing that was there before may be lost by the upgrade.
     expect(await db.rounds.count()).toBe(1)

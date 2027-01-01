@@ -6,16 +6,18 @@
  *  - rounds:    all rounds including in-progress drafts, keyed by uuid.
  *  - profile:   single local profile row.
  *  - syncState: singleton sync cursor + the account being synced.
+ *  - shares:    published share links, keyed by roundId.
  *  - prefs:     singleton device-local UI state (the cloud-prompt cadence).
  */
 import Dexie, { type EntityTable } from 'dexie'
-import type { CachedCourse, CloudPromptPrefs, Round, Profile, SyncState } from './types'
+import type { CachedCourse, CloudPromptPrefs, Round, Profile, SyncState, ShareRecord } from './types'
 
 export class GolfTraxDB extends Dexie {
   courses!: EntityTable<CachedCourse, 'id'>
   rounds!: EntityTable<Round, 'id'>
   profile!: EntityTable<Profile, 'id'>
   syncState!: EntityTable<SyncState, 'id'>
+  shares!: EntityTable<ShareRecord, 'id'>
   prefs!: EntityTable<CloudPromptPrefs, 'id'>
 
   constructor() {
@@ -75,15 +77,29 @@ export class GolfTraxDB extends Dexie {
             if (typeof r.courseId === 'number') r.courseId = String(r.courseId)
           })
       })
-    // v4: add the singleton `prefs` table backing the post-save "save to the
-    // cloud?" prompt. Device-local UI state only — nothing here syncs. A new
-    // table needs no `.upgrade()`; existing rows are untouched and the absent
-    // `cloudPrompt` row reads as "never prompted".
+    // v4: `shares` — published share links, keyed by roundId so re-sharing a
+    // round reuses its link. No `.upgrade()`: a brand-new empty store needs no
+    // backfill (v2 adding `syncState` is the precedent). Shares are local-only
+    // and never sync, which is exactly why they live here rather than as fields
+    // on `Round`.
     this.version(4).stores({
       courses: 'id, lastPlayedDate',
       rounds: 'id, status, date, courseId, dirty, deletedAt',
       profile: 'id',
       syncState: 'id',
+      shares: 'id, createdAt',
+    })
+    // v5: add the singleton `prefs` table backing the post-save "save to the
+    // cloud?" prompt. Device-local UI state only — nothing here syncs. A new
+    // table needs no `.upgrade()`; existing rows are untouched and the absent
+    // `cloudPrompt` row reads as "never prompted". A separate version because
+    // v4 (`shares`) had already shipped.
+    this.version(5).stores({
+      courses: 'id, lastPlayedDate',
+      rounds: 'id, status, date, courseId, dirty, deletedAt',
+      profile: 'id',
+      syncState: 'id',
+      shares: 'id, createdAt',
       prefs: 'id',
     })
   }

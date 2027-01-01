@@ -14,7 +14,7 @@ test.describe('Local-only build', () => {
   test('saving a round never prompts for an account', async ({ page }) => {
     await playAndSaveRound(page)
 
-    await expect(page).toHaveURL(/\/rounds$/)
+    await expect(page.getByText('Round saved')).toBeVisible()
     await expect(page.getByRole('dialog')).toBeHidden()
   })
 
