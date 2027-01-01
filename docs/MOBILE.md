@@ -136,7 +136,7 @@ Phone, per hole: a grid, rows = score, columns = putts 1/2/3, doubled into
 "Fairway hit" and "Fairway missed" on par 4s and 5s. One tap records all three and
 moves on. "Lower score" and "Higher score"
 shift the rows, and "0 or 4+ putts" swaps the columns, so an unusual hole is two taps
-and nothing but a score above par+8 needs the keypad. An Undo sits where
+and nothing but a score above par+11 needs the keypad. Rows run from birdie to par+5. An Undo sits where
 the thumb is. Nothing is ever assumed: a cell says exactly what it records.
 Browser default stays the numpad, with a switch; the store apps default to one-tap.
 

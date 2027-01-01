@@ -102,6 +102,8 @@ export function RoundEntryPage() {
     setLast(null)
   }
 
+  const navHeight = mode === 'keypad' ? 'py-3' : 'h-11'
+
   return (
     <main className="mx-auto flex min-h-screen max-w-md flex-col px-4">
       {/* Header */}
@@ -142,7 +144,8 @@ export function RoundEntryPage() {
         )}
       </header>
 
-      {/* Hole context */}
+      {/* Hole context. One line in one-tap mode, so all its rows fit on a small phone. */}
+      {mode === 'keypad' && (
       <div className="mt-3 flex items-center justify-between rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
         <div>
           <p className="text-xs uppercase tracking-wide text-slate-500">Hole</p>
@@ -152,13 +155,20 @@ export function RoundEntryPage() {
         <Stat label="Yards" value={hole.yardage.toLocaleString()} />
         <Stat label="S.I." value={hole.handicap} />
       </div>
+      )}
 
       <ConflictNotice roundId={round.id} conflicts={conflicts} />
 
-      <div className="mt-2 flex items-center justify-between">
-        <p className="text-sm text-slate-500">
-          {mode === 'one-tap' ? 'One tap records the hole' : 'Enter the score'}
-        </p>
+      <div className={`flex items-center justify-between ${mode === 'keypad' ? 'mt-2' : ''}`}>
+        {mode === 'one-tap' ? (
+          <p className="flex items-baseline gap-3 text-sm tabular-nums text-slate-500">
+            <span className="text-xl font-bold text-slate-900">Par {hole.par}</span>
+            <span>{hole.yardage.toLocaleString()} yards</span>
+            <span>S.I. {hole.handicap}</span>
+          </p>
+        ) : (
+          <p className="text-sm text-slate-500">Enter the score</p>
+        )}
         <button
           type="button"
           onClick={switchMode}
@@ -187,10 +197,15 @@ export function RoundEntryPage() {
       {/* Navigation */}
       <div className="mt-auto" />
       <div className="pb-safe sticky bottom-0 -mx-4 mt-4 bg-slate-50/95 px-4 pt-2 backdrop-blur">
+      {mode === 'one-tap' && !last && (
+        <p className="mb-1 flex h-11 items-center justify-center text-sm text-slate-500">
+          Tap your putts in the row for your score.
+        </p>
+      )}
       {last && (
         <div
           role="status"
-          className="mb-2 flex items-center justify-between rounded-xl bg-slate-900 pl-4 text-sm text-white"
+          className="mb-1 flex items-center justify-between rounded-xl bg-slate-900 pl-4 text-sm text-white"
         >
           <span>
             Hole {last.holeNumber}: {last.label}
@@ -200,12 +215,12 @@ export function RoundEntryPage() {
           </button>
         </div>
       )}
-      <nav aria-label="Hole navigation" className="flex gap-3 pb-3">
+      <nav aria-label="Hole navigation" className={`flex gap-3 ${mode === 'keypad' ? 'pb-3' : 'pb-2'}`}>
         <button
           type="button"
           onClick={() => setCurrentIndex(currentIndex - 1)}
           disabled={isFirst}
-          className="flex flex-1 items-center justify-center gap-1 rounded-xl border border-slate-300 bg-white py-3 font-semibold text-slate-700 shadow-sm disabled:opacity-40"
+          className={`flex flex-1 items-center justify-center gap-1 rounded-xl border border-slate-300 bg-white ${navHeight} font-semibold text-slate-700 shadow-sm disabled:opacity-40`}
         >
           <ChevronLeftIcon className="h-5 w-5" aria-hidden />
           Prev
@@ -214,7 +229,7 @@ export function RoundEntryPage() {
           <button
             type="button"
             onClick={() => navigate(`/round/${round.id}/summary`)}
-            className="flex flex-[1.4] items-center justify-center gap-1 rounded-xl bg-fairway-700 py-3 font-semibold text-white shadow-sm active:bg-fairway-800"
+            className={`flex flex-[1.4] items-center justify-center gap-1 rounded-xl bg-fairway-700 ${navHeight} font-semibold text-white shadow-sm active:bg-fairway-800`}
           >
             Review &amp; Finish
           </button>
@@ -222,7 +237,7 @@ export function RoundEntryPage() {
           <button
             type="button"
             onClick={() => setCurrentIndex(currentIndex + 1)}
-            className="flex flex-1 items-center justify-center gap-1 rounded-xl border border-slate-300 bg-white py-3 font-semibold text-slate-700 shadow-sm"
+            className={`flex flex-1 items-center justify-center gap-1 rounded-xl border border-slate-300 bg-white ${navHeight} font-semibold text-slate-700 shadow-sm`}
           >
             Next
             <ChevronRightIcon className="h-5 w-5" aria-hidden />

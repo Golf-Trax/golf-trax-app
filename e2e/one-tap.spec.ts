@@ -84,12 +84,26 @@ test('undo puts back what was there, and unusual scores are two taps', async ({ 
   await expect.poll(async () => (await stored(page, 'r1')).holes[0].score).toBeUndefined()
 
   await page.getByRole('button', { name: 'Higher score' }).click()
-  await page.getByRole('button', { name: '9, 3 putts, fairway missed', exact: true }).click()
+  await page.getByRole('button', { name: '10, 3 putts, fairway missed', exact: true }).click()
   await page.getByRole('button', { name: '0 or 4+ putts' }).click()
   await page.getByRole('button', { name: '5, 0 putts, fairway hit', exact: true }).click()
   await expect
     .poll(async () => (await stored(page, 'r1')).holes.slice(0, 2).map((h) => [h.score, h.putts]))
-    .toEqual([[9, 3], [5, 0]])
+    .toEqual([[10, 3], [5, 0]])
+})
+
+test('on a small phone every row, switch and Undo is on screen, up to par+5', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 667 })
+  await seedDraft(page, 'r1')
+  await page.goto('/round/r1')
+  await page.getByRole('button', { name: 'One-tap' }).click()
+  await page.getByRole('button', { name: '9, 2 putts, fairway missed', exact: true }).click()
+  // Hole 2 is a par 5, so par+5 is a 10.
+  const bar = (await page.getByRole('button', { name: 'Undo' }).boundingBox())!
+  for (const name of ['10, 3 putts, fairway missed', 'Higher score', '0 or 4+ putts']) {
+    const box = (await page.getByRole('button', { name, exact: true }).boundingBox())!
+    expect(box.y + box.height, name).toBeLessThanOrEqual(bar.y)
+  }
 })
 
 test('the website still opens on the keypad', async ({ page }) => {

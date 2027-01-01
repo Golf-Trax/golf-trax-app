@@ -34,9 +34,13 @@ export function scoreName(score: number, par: number): string {
   return NAMES[score - par] ?? `+${score - par}`
 }
 
+/**
+ * The usual rows run to par+5: a newer player has several holes past triple bogey in
+ * a bad round, and a switch on each would take the round over its 25 taps.
+ */
 export function scoresIn(window: ScoreWindow, par: number): number[] {
   const [from, to] =
-    window === 'usual' ? [par - 1, par + 3] : window === 'lower' ? [1, par - 2] : [par + 4, par + 8]
+    window === 'usual' ? [par - 1, par + 5] : window === 'lower' ? [1, par - 2] : [par + 6, par + 11]
   return Array.from({ length: to - from + 1 }, (_, i) => from + i)
 }
 

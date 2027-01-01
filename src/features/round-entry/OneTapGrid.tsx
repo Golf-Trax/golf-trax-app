@@ -66,7 +66,7 @@ export function OneTapGrid({ hole, onRecord }: OneTapGridProps) {
                   disabled={!possible(c.score, c.putts)}
                   onClick={() => onRecord(c)}
                   className={[
-                    'h-12 rounded-lg border text-lg font-semibold tabular-nums disabled:opacity-25',
+                    'h-11 rounded-lg border text-lg font-semibold tabular-nums disabled:opacity-25',
                     active
                       ? missed
                         ? 'border-amber-600 bg-amber-500 text-slate-900'
@@ -84,7 +84,7 @@ export function OneTapGrid({ hole, onRecord }: OneTapGridProps) {
         ))}
       </div>
 
-      <div className="mt-2 flex gap-2">
+      <div className="mt-1 flex gap-2">
         {(['lower', 'higher'] as const).map((w) => (
           <Toggle key={w} on={scores === w} onClick={() => setScores(scores === w ? 'usual' : w)}>
             {w === 'lower' ? 'Lower score' : 'Higher score'}
