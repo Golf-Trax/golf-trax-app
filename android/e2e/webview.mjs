@@ -84,24 +84,42 @@ export class Page {
 
   /** Touch the control with this accessible name: exact, else the one starting with it. */
   async tap(name) {
-    const { x, y } = await until(`a control named "${name}"`, () =>
-      this.run((wanted) => {
-        const nameOf = (el) =>
-          (el.getAttribute('aria-label') ?? el.labels?.[0]?.innerText ?? el.innerText).replace(/\s+/g, ' ').trim()
-        const all = [...document.querySelectorAll('button, a[href], input')].filter(
-          (el) => !el.disabled && el.getClientRects().length > 0,
-        )
-        const el = all.find((e) => nameOf(e) === wanted) ?? all.find((e) => nameOf(e).startsWith(wanted))
-        if (!el) return null
-        el.scrollIntoView({ block: 'center', behavior: 'instant' })
-        const r = el.getBoundingClientRect()
-        const at = { x: r.x + r.width / 2, y: r.y + r.height / 2 }
-        const top = document.elementFromPoint(at.x, at.y)
-        return top && (el.contains(top) || top.contains(el)) ? at : null
-      }, name),
-    )
+    // Twice in one place: the keyboard sliding in or out moves everything.
+    let before = null
+    const settled = async () => {
+      const at = await this.#find(name)
+      const same = at && before && at.x === before.x && at.y === before.y
+      before = at
+      return same ? at : null
+    }
+    const { x, y } = await until(`a control named "${name}"`, settled).catch(async (err) => {
+      const text = await this.text().catch(() => '(the page did not answer)')
+      throw new Error(`${err.message}. On screen:\n${text}`, { cause: err.cause })
+    })
     await this.#send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
     await this.#send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  }
+
+  /** The middle of that control, once it is there and nothing covers it. */
+  #find(name) {
+    return this.run((wanted) => {
+      const nameOf = (el) =>
+        (el.getAttribute('aria-label') ?? el.labels?.[0]?.innerText ?? el.innerText).replace(/\s+/g, ' ').trim()
+      const all = [...document.querySelectorAll('button, a[href], input')].filter(
+        (el) => !el.disabled && el.getClientRects().length > 0,
+      )
+      const el = all.find((e) => nameOf(e) === wanted) ?? all.find((e) => nameOf(e).startsWith(wanted))
+      if (!el) return null
+      el.scrollIntoView({ block: 'center', behavior: 'instant' })
+      const r = el.getBoundingClientRect()
+      const at = { x: r.x + r.width / 2, y: r.y + r.height / 2 }
+      const top = document.elementFromPoint(at.x, at.y)
+      return top && (el.contains(top) || top.contains(el)) ? at : null
+    }, name)
+  }
+
+  hideKeyboard() {
+    return this.run(() => document.activeElement?.blur())
   }
 
   type(text) {
@@ -140,11 +158,12 @@ export async function startRound(page) {
   await page.tap('Or add a course manually')
   await page.tap('Course or club name')
   await page.type('Power Cut Links')
+  await page.hideKeyboard()
   await page.tap('Save & continue')
   await page.tap('Default')
   await page.tap('Full 18')
   await page.tap('Start round')
-  await page.sees('One tap records the hole')
+  await page.sees('Keypad')
 }
 
 /** A different, legal entry for each hole, so a score on the wrong hole is noticed. */

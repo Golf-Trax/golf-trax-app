@@ -72,7 +72,7 @@ const expected = (count) =>
 async function enterHoles(page, from, to) {
   for (let hole = from; hole <= to; hole++) {
     const { label, stored } = entryFor(hole)
-    await page.sees('One tap records the hole')
+    await page.sees('Keypad')
     await page.tap(label)
     await until(`hole ${hole} to be stored`, async () => {
       const round = await page.storedRound()
@@ -117,7 +117,7 @@ try {
   }
 
   // Android's back button leaves the round without harming it.
-  await page.sees('One tap records the hole')
+  await page.sees('Keypad')
   adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
   await page.sees('Resume')
   await page.tap('Resume')
