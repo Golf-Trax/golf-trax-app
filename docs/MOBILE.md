@@ -1,0 +1,172 @@
+# GolfTrax on iPhone, Android and the watch
+
+One code base. The SPA in `src/` is the phone app on every platform: the browser
+serves it as the PWA, and Capacitor packages the same build for the App Store and
+Google Play. The watch apps are native (SwiftUI, Compose for Wear OS) because
+neither watch can run a web view; they share one small, exactly specified score
+core instead of sharing code.
+
+| Where | What |
+| --- | --- |
+| `src/domain/scoreOps.ts` | The score core (pure TypeScript). **The reference implementation.** |
+| `src/domain/watchLink.ts` | The phone⇄watch messages (pure) |
+| `src/watch/` | Phone-side glue: Dexie, publishing, receiving |
+| `src/native/` | Thin wrappers over the Capacitor plugins; inert in a browser |
+| `conformance/score-vectors.json` | Shared test vectors. TypeScript, Kotlin and Swift must all pass them |
+| `android/app` | Android phone shell + `WatchBridge` and `Vault` plugins |
+| `android/scorecore` | Kotlin/JVM score core + durable store + CLI (no Android dependency) |
+| `android/wear` | Wear OS app |
+| `ios/App` | iPhone shell + plugins, and the watchOS app target |
+| `ios/ScoreCore` | Swift package: score core + durable store + CLI |
+
+## 1. Why an operation log
+
+Sync between phones is last-write-wins on a whole round (`domain/sync.ts`). That
+is fine for two phones an hour apart and wrong for a phone and a watch recording
+the same round in a valley with no signal: one device's whole card would replace
+the other's. So every score entry is an **op**. Ops are never edited or removed;
+merging two devices is the union of their ops, which is why order, repetition and
+loss of messages cannot matter.
+
+`Round.holes` in IndexedDB stays what the UI, stats, backup and cloud sync read.
+It is a view computed from ops. Ops are device-local, never go to the cloud.
+
+## 2. The op
+
+```json
+{ "id": "9f2c41d07ab35e18", "round": "<round uuid>", "hole": 7, "field": "score",
+  "value": 5, "t": 1798777480123, "device": "w-3fa9c1d2", "over": ["77aa01c2d3e4f506"] }
+```
+
+- `id` — 16 random lowercase hex digits. Random, not a counter: a counter that
+  was not flushed before the battery died would be reused.
+- `hole` — absolute hole number (1–18). `0` only for `done`.
+- `field` / `value` — `score` 1–30, `putts` 0–20, `fairway` 0 or 1, `done` 1.
+  `null` clears `score`, `putts` or `fairway`. Integers only.
+- `t` — `max(wall clock ms, highest t already held for this round + 1)`.
+- `device` — `p-`/`w-` + 8 hex digits, minted once per install. `base` is reserved (§4).
+- `over` — ids of every **head** for that hole+field when the op was written.
+
+An op that breaks any rule above is dropped on receipt, as is one whose `hole` is
+not in the round. The rest of its message is still used. Two ops with the same id:
+the first one held stays.
+
+A field that already shows the entered value, with no conflict, writes no op. One
+tap's ops share a `t` and are stored together or not at all.
+
+## 3. Merging
+
+For one round and one hole+field:
+
+- **heads** = held ops whose id is in no other held op's `over` (for that hole+field).
+- **winner** = the head with the greatest `(t, device, id)`, compared in that
+  order, strings by code unit.
+- **conflict** = two or more heads with *different* values. Heads agreeing is not
+  a conflict.
+
+The winner is what the card shows; **the other values are never discarded**. A
+conflict is shown to the player, on phone and watch, as "Watch said 5, phone said
+4", and choosing one writes a new op over all the heads. `over`, not the clock,
+decides what replaced what, so a watch whose clock reset after a flat battery
+cannot silently lose or win anything it had already seen.
+
+`gir` is derived and never an op. A round is complete once any `done` op is held;
+there is no un-finish. Scores that arrive after finishing are still applied, and
+mark the round dirty so cloud sync sends them.
+
+Applying new ops to a stored round touches **only the hole+fields those ops name**,
+so a cloud pull that changed hole 3 is not undone by a late watch op for hole 4.
+
+## 4. Scores without ops
+
+Rounds from before this feature, or changed by a cloud pull, have values no op
+explains. Before publishing, or before the first op on a round, the phone runs
+`explainRound`: a value with no ops gets `{id:"base-<hole>-<field>", t:0,
+device:"base", over:[]}`; a value that differs from the winner gets a normal op
+over the heads. Base ids are deterministic so running it twice adds nothing.
+(`base-…` is the only id form allowed besides 16 hex digits.)
+
+## 5. Messages
+
+Each side publishes **everything it holds** for its live rounds as one
+latest-value message. There are no acks or deltas: the newest message from each
+side is sufficient, so losing every earlier one is harmless.
+
+```json
+{ "v": 1, "kind": "phone", "device": "p-…", "sentAt": 0, "active": "<round id or null>",
+  "rounds": [ { "seed": { … }, "ops": [ … ] } ], "gone": ["<deleted round id>"] }
+{ "v": 1, "kind": "watch", "device": "w-…", "sentAt": 0,
+  "rounds": [ { "seed": { … }, "ops": [ … ] } ] }
+```
+
+`seed` = `{ id, courseId, courseName, clubName, gender, teeName, roundLength, date,
+holes: [{ holeNumber, par, handicap, yardage }] }` — enough to rebuild the round on
+a phone that lost it. Unknown `v` → ignore the whole message and keep it.
+
+- The phone publishes drafts touched in the last 48 h, plus finished rounds from
+  the last 7 days. `gone` lists rounds deleted in the last 30 days.
+- The watch publishes every round it holds. It drops a round only when (a) the
+  phone lists it in `gone`, or (b) it is complete and the phone's latest message
+  held every op the watch holds. It never drops on age or for space.
+- Receiving a round the phone has never heard of creates it from the seed.
+  Receiving a deleted one does nothing.
+
+iOS: `updateApplicationContext` (+ `sendMessage` when reachable, `transferFile`
+over 50 KB). Android: one `DataItem` per side, set urgent. The phone's native
+layer writes each inbound message to disk before handing it to JavaScript, and
+deletes it only after JavaScript reports it stored.
+
+## 6. Durability
+
+**The player feels the haptic only after the score is on disk.**
+
+- Watch: an append-only journal, one line per tap (all its ops together) ending in
+  a CRC-32, `fsync` (`F_FULLFSYNC` on Apple) before the tap is confirmed. A torn last line is
+  ignored on load. Compaction writes a new file, syncs it, then renames.
+- Phone: IndexedDB with strict durability. In the store apps every round and its ops
+  is also written to a native file (`Vault`: temp file, sync, rename), and on
+  launch anything the vault has that IndexedDB lacks is put back.
+
+## 7. One-tap entry
+
+Phone, per hole: a grid, rows = score, columns = putts 1/2/3, doubled into
+"Fairway hit" and "Fairway missed" on par 4s and 5s. One tap records all three and
+moves on. "More" swaps the grid to unusual values (two taps). An Undo sits where
+the thumb is. Nothing is ever assumed: a cell says exactly what it records.
+Browser default stays the numpad, with a switch; the store apps default to one-tap.
+
+Watch: rows = score, columns = putts 1/2/3. Tap = score + putts. Flick right = and
+fairway hit, flick left = and fairway missed. One touch either way.
+
+A tap is one press or flick by the player from the first hole showing to the
+round being saved. Today: 18 scores + 18 putts + 14 fairways + 17 next + 2 to
+finish = 69.
+
+## 8. Test harness contract
+
+- **Phone**: `npm run build:harness` → `dist-harness/`, the real app with sync and
+  analytics off, plus `window.__gtHarness = { publish(): Promise<string>,
+  receive(message: string): Promise<void> }`, using exactly the code the native
+  bridge calls. Stored truth is IndexedDB `golftrax` (`rounds`, `scoreOps`).
+  Controls have accessible names: one-tap cells are
+  `"<score>, <n> putt(s)[, fairway hit|, fairway missed]"`, e.g. `"5, 2 putts, fairway missed"`.
+  The switch is a button named `One-tap` / `Keypad`. Undo is `Undo`.
+- **Watch** (Kotlin and Swift, identical): a CLI taking `--dir <store>`, one JSON
+  command per stdin line, one JSON reply per line, printed only once durable:
+  `{"cmd":"receive","message":"…"}`, `{"cmd":"enter","round":"…","hole":7,"score":5,"putts":2,"fairway":1,"now":ms}`
+  (omitted = untouched, `null` = clear), `{"cmd":"finish","round":"…","now":ms}`,
+  `{"cmd":"publish"}` → `{"message":"…"}`,
+  `{"cmd":"card","round":"…"}` → `{"holes":[{"holeNumber","score","putts","fairway"}],"done":bool,"conflicts":[{"hole","field","values":[…]}]}`.
+  `kill -9` at any moment must lose nothing already replied to.
+  Kotlin: `gradle -p android/scorecore installDist` → `android/scorecore/build/install/scorecore/bin/scorecore`.
+  Swift: `swift run --package-path ios/ScoreCore scorecore`.
+
+## 9. Native plugin interface (both platforms identical)
+
+- `WatchBridge.publish({ message })` — hand the newest phone message to the OS.
+- `WatchBridge.pending()` → `{ messages: [{ id, text }] }`, oldest first, from disk.
+- `WatchBridge.done({ ids })` — JavaScript has stored them; delete.
+- `WatchBridge.status()` → `{ supported, paired, appInstalled, reachable }` (booleans).
+- event `message` `{ id, text }` — already on disk when it fires.
+- `Vault.put({ id, text })`, `Vault.remove({ id })`, `Vault.all()` → `{ items: [{ id, text }] }`.
+  `put` resolves after sync+rename. `text` is opaque to native code.

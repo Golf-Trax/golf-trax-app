@@ -158,3 +158,12 @@ export interface ShareRecord {
   revokeToken: string
   createdAt: string
 }
+
+/** Small device-local facts about the watch link. Never synced or backed up. */
+export interface LinkState {
+  /** `'device'` (this install's op id), `'inbox:…'` (a message from a newer
+   * watch app, kept until an update can read it), or `'gone:<roundId>'`. */
+  id: string
+  value: string
+  at: number
+}

@@ -1,12 +1,13 @@
 /**
- * Zustand store for the round currently being entered. Holds the round in
- * memory for snappy input and auto-saves every mutation to IndexedDB so a
- * closed/refreshed app can resume the draft with no data loss.
+ * Zustand store for the round currently being entered. Input shows instantly
+ * from memory and is written to IndexedDB through `scoreRepo`, which merges with
+ * whatever the watch has added meanwhile; the stored result then flows back in.
  */
 import { create } from 'zustand'
-import { db } from '@/db/db'
 import { getRound } from '@/db/roundsRepo'
+import { enterHoleScore, entryFromPatch, onScoresChanged, opsOf } from '@/db/scoreRepo'
 import { deriveGir, computeTotals } from '@/domain/round'
+import { conflictsIn, type ScoreConflict } from '@/domain/scoreOps'
 import type { HoleEntry, Round } from '@/db/types'
 
 type LoadStatus = 'idle' | 'loading' | 'ready' | 'not-found'
@@ -15,6 +16,10 @@ interface ActiveRoundState {
   round: Round | null
   status: LoadStatus
   currentIndex: number
+  /** Holes where phone and watch recorded different things. */
+  conflicts: ScoreConflict[]
+  /** A write failed: what is on screen is NOT saved. */
+  saveFailed: boolean
 
   /** Load a round by id into the store (no-op if already loaded). */
   load: (id: string) => Promise<void>
@@ -24,64 +29,81 @@ interface ActiveRoundState {
   clear: () => void
 }
 
-/** Recompute derived fields and persist (fire-and-forget; Dexie serializes writes). */
-function persist(round: Round): Round {
-  const totals = computeTotals(round.holes)
-  const next: Round = {
-    ...round,
-    totalScore: totals.totalScore,
-    totalPar: totals.totalPar,
-    updatedAt: new Date().toISOString(),
-    // Mark dirty on every write (§5.2); drafts are filtered out of the push by
-    // status (§11.11), so a dirty draft is never actually synced.
-    dirty: 1,
+/** Writes not yet on disk. While any remain, memory is ahead of the database. */
+let pending = 0
+
+export const useActiveRound = create<ActiveRoundState>((set, get) => {
+  /** Take the stored round as truth, unless newer taps are still being written. */
+  async function refresh(id: string): Promise<void> {
+    if (pending > 0 || get().round?.id !== id) return
+    const [round, ops] = await Promise.all([getRound(id), opsOf(id)])
+    if (pending > 0 || get().round?.id !== id) return
+    if (!round) set({ round: null, status: 'not-found', conflicts: [] })
+    else set({ round, conflicts: conflictsIn(ops) })
   }
-  void db.rounds.put(next)
-  return next
-}
+  onScoresChanged((id) => void refresh(id))
 
-export const useActiveRound = create<ActiveRoundState>((set, get) => ({
-  round: null,
-  status: 'idle',
-  currentIndex: 0,
+  return {
+    round: null,
+    status: 'idle',
+    currentIndex: 0,
+    conflicts: [],
+    saveFailed: false,
 
-  load: async (id) => {
-    const current = get().round
-    if (current?.id === id && get().status === 'ready') return
-    set({ status: 'loading', round: null, currentIndex: 0 })
-    const round = await getRound(id)
-    if (!round) {
-      set({ status: 'not-found', round: null })
-      return
-    }
-    // Resume at the first hole without a score, else the first hole.
-    const firstUnscored = round.holes.findIndex((h) => h.score === undefined)
-    set({
-      round,
-      status: 'ready',
-      currentIndex: firstUnscored === -1 ? 0 : firstUnscored,
-    })
-  },
+    load: async (id) => {
+      const current = get().round
+      if (current?.id === id && get().status === 'ready') return refresh(id)
+      set({ status: 'loading', round: null, currentIndex: 0, conflicts: [], saveFailed: false })
+      const [round, ops] = await Promise.all([getRound(id), opsOf(id)])
+      if (!round) {
+        set({ status: 'not-found', round: null })
+        return
+      }
+      // Resume at the first hole without a score, else the first hole.
+      const firstUnscored = round.holes.findIndex((h) => h.score === undefined)
+      set({
+        round,
+        status: 'ready',
+        currentIndex: firstUnscored === -1 ? 0 : firstUnscored,
+        conflicts: conflictsIn(ops),
+      })
+    },
 
-  setCurrentIndex: (index) => {
-    const round = get().round
-    if (!round) return
-    const clamped = Math.max(0, Math.min(index, round.holes.length - 1))
-    set({ currentIndex: clamped })
-  },
+    setCurrentIndex: (index) => {
+      const round = get().round
+      if (!round) return
+      const clamped = Math.max(0, Math.min(index, round.holes.length - 1))
+      set({ currentIndex: clamped })
+    },
 
-  patchHole: (index, patch) => {
-    const round = get().round
-    if (!round) return
-    const holes = round.holes.map((h, i) => {
-      if (i !== index) return h
-      const merged: HoleEntry = { ...h, ...patch }
+    patchHole: (index, patch) => {
+      const round = get().round
+      const hole = round?.holes[index]
+      if (!round || !hole) return
+      const merged: HoleEntry = { ...hole, ...patch }
       // GIR is always kept consistent with score+putts.
       merged.gir = deriveGir(merged.par, merged.score, merged.putts)
-      return merged
-    })
-    set({ round: persist({ ...round, holes }) })
-  },
+      const holes = round.holes.map((h, i) => (i === index ? merged : h))
+      const totals = computeTotals(holes)
+      set({
+        round: { ...round, holes, totalScore: totals.totalScore, totalPar: totals.totalPar },
+      })
+      pending += 1
+      enterHoleScore(round.id, hole.holeNumber, entryFromPatch(patch))
+        .then(
+          () => set({ saveFailed: false }),
+          (err) => {
+            console.error('Failed to save score', err)
+            set({ saveFailed: true })
+          },
+        )
+        .finally(() => {
+          pending -= 1
+          void refresh(round.id)
+        })
+    },
 
-  clear: () => set({ round: null, status: 'idle', currentIndex: 0 }),
-}))
+    clear: () =>
+      set({ round: null, status: 'idle', currentIndex: 0, conflicts: [], saveFailed: false }),
+  }
+})

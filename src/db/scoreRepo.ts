@@ -1,0 +1,244 @@
+/**
+ * The only writer of hole scores. Every path — keypad, one-tap grid, scorecard
+ * edit, watch — goes through a transaction here that stores the ops and the card
+ * they produce together, reading the card fresh so that two writers can never
+ * overwrite each other's holes (docs/MOBILE.md).
+ */
+import { db } from './db'
+import type { HoleEntry, Round } from './types'
+import {
+  applyOps,
+  enterScore,
+  explainRound,
+  finishRound,
+  mergeOps,
+  parseOp,
+  type OpContext,
+  type ScoreEntry,
+  type ScoreOp,
+} from '@/domain/scoreOps'
+import {
+  GONE_WINDOW_MS,
+  LINK_VERSION,
+  isLive,
+  parseMessage,
+  roundFromSeed,
+  seedOf,
+  type LinkRound,
+  type PhoneMessage,
+} from '@/domain/watchLink'
+
+export interface ScoredRound {
+  round: Round
+  ops: ScoreOp[]
+}
+
+type Listener = (roundId: string) => void
+const listeners = new Set<Listener>()
+
+/** Told after any committed change to a round's scores, whatever caused it. */
+export function onScoresChanged(fn: Listener): () => void {
+  listeners.add(fn)
+  return () => listeners.delete(fn)
+}
+
+/** Call only after the transaction has committed. */
+export function notifyScoresChanged(roundId: string): void {
+  for (const fn of listeners) fn(roundId)
+}
+
+function randomHex(bytes: number): string {
+  return [...crypto.getRandomValues(new Uint8Array(bytes))]
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+}
+
+/** Requires `linkState` in the surrounding transaction, if there is one. */
+async function opContext(now: number): Promise<OpContext> {
+  let row = await db.linkState.get('device')
+  if (!row) {
+    row = { id: 'device', value: `p-${randomHex(4)}`, at: now }
+    await db.linkState.put(row)
+  }
+  return { device: row.value, now, newId: () => randomHex(8) }
+}
+
+export function opsOf(roundId: string): Promise<ScoreOp[]> {
+  return db.scoreOps.where('round').equals(roundId).toArray()
+}
+
+function transact<T>(fn: () => Promise<T>): Promise<T> {
+  return db.transaction('rw', db.rounds, db.scoreOps, db.linkState, fn)
+}
+
+/** Load a round with its log, first explaining any scores the log lacks (§4). */
+async function loadExplained(id: string, ctx: OpContext): Promise<ScoredRound | null> {
+  const round = await db.rounds.get(id)
+  if (!round) return null
+  const held = await opsOf(id)
+  const added = explainRound(round, held, ctx)
+  if (added.length) await db.scoreOps.bulkPut(added)
+  return { round, ops: mergeOps(held, added) }
+}
+
+/** Inside a transaction: store `fresh` and the card it makes. */
+async function commit({ round, ops }: ScoredRound, fresh: ScoreOp[], now: number): Promise<ScoredRound> {
+  if (fresh.length === 0) return { round, ops }
+  const all = mergeOps(ops, fresh)
+  await db.scoreOps.bulkPut(fresh)
+  let next = applyOps(round, all, fresh)
+  if (next !== round) {
+    next = { ...next, updatedAt: new Date(now).toISOString(), dirty: 1 }
+    await db.rounds.put(next)
+  }
+  return { round: next, ops: all }
+}
+
+/** Record one tap. Resolves once it is on disk. */
+export async function enterHoleScore(
+  roundId: string,
+  holeNumber: number,
+  entry: ScoreEntry,
+  now = Date.now(),
+): Promise<ScoredRound> {
+  const result = await transact(async () => {
+    const ctx = await opContext(now)
+    const held = await loadExplained(roundId, ctx)
+    if (!held || held.round.deletedAt) throw new Error('Round not found')
+    const numbers = held.round.holes.map((h) => h.holeNumber)
+    const fresh = enterScore(held.ops, roundId, holeNumber, entry, ctx)
+    if (fresh.some((o) => !parseOp(o, roundId, numbers))) throw new Error('Score out of range')
+    return commit(held, fresh, now)
+  })
+  notifyScoresChanged(roundId)
+  return result
+}
+
+/** Mark a round finished. */
+export async function finishScoredRound(roundId: string, now = Date.now()): Promise<ScoredRound> {
+  const result = await transact(async () => {
+    const ctx = await opContext(now)
+    const held = await loadExplained(roundId, ctx)
+    if (!held) throw new Error('Round not found')
+    return commit(held, finishRound(held.ops, roundId, ctx), now)
+  })
+  notifyScoresChanged(roundId)
+  return result
+}
+
+/** The HoleEntry-shaped patches the UI speaks, as an entry. */
+export function entryFromPatch(patch: Partial<HoleEntry>): ScoreEntry {
+  const entry: ScoreEntry = {}
+  if ('score' in patch) entry.score = patch.score ?? null
+  if ('putts' in patch) entry.putts = patch.putts ?? null
+  if ('fairwayHit' in patch) {
+    entry.fairway = patch.fairwayHit === undefined ? null : patch.fairwayHit ? 1 : 0
+  }
+  return entry
+}
+
+/** Everything the watch should know, as the latest-value message (§5). */
+export async function buildPhoneMessage(
+  activeId: string | null,
+  now = Date.now(),
+): Promise<PhoneMessage> {
+  return transact(async () => {
+    const ctx = await opContext(now)
+    const stored = await db.rounds.toArray()
+    const kept = new Set(stored.filter((r) => !r.deletedAt).map((r) => r.id))
+    const live = stored
+      .filter((r) => isLive(r, now))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    const rounds: LinkRound[] = []
+    for (const r of live) {
+      const held = await loadExplained(r.id, ctx)
+      if (held) rounds.push({ seed: seedOf(held.round), ops: held.ops })
+    }
+    const removed = await db.linkState.where('id').startsWith('gone:').toArray()
+    const drafts = live.filter((r) => r.status === 'draft')
+    const active = drafts.find((r) => r.id === activeId) ?? drafts[0]
+    return {
+      v: LINK_VERSION,
+      kind: 'phone',
+      device: ctx.device,
+      sentAt: now,
+      active: active?.id ?? null,
+      rounds,
+      // A deleted round that came back (re-pulled, restored) is not gone; one
+      // deleted on another phone is.
+      gone: [
+        ...new Set([
+          ...removed.filter((g) => now - g.at < GONE_WINDOW_MS).map((g) => g.value),
+          ...stored
+            .filter((r) => r.deletedAt && now - Date.parse(r.deletedAt) < GONE_WINDOW_MS)
+            .map((r) => r.id),
+        ]),
+      ].filter((id) => !kept.has(id)),
+    }
+  })
+}
+
+export interface ReceiveResult {
+  /** Rounds whose stored scores or log changed. */
+  changed: string[]
+  /** Rounds this message finished. */
+  finished: string[]
+}
+
+/** Merge logs into the store, creating rounds this phone doesn't know. */
+export async function mergeRounds(rounds: LinkRound[], now = Date.now()): Promise<ReceiveResult> {
+  const out: ReceiveResult = { changed: [], finished: [] }
+  await transact(async () => {
+    const ctx = await opContext(now)
+    for (const { seed, ops } of rounds) {
+      if (!(await db.rounds.get(seed.id))) {
+        if (await db.linkState.get(`gone:${seed.id}`)) continue
+        await db.rounds.add(roundFromSeed(seed, new Date(now).toISOString()))
+        out.changed.push(seed.id)
+      }
+      const held = await loadExplained(seed.id, ctx)
+      if (!held || held.round.deletedAt) continue
+      const ids = new Set(held.ops.map((o) => o.id))
+      const numbers = held.round.holes.map((h) => h.holeNumber)
+      const fresh = ops.filter((o) => !ids.has(o.id) && parseOp(o, seed.id, numbers))
+      if (fresh.length === 0) continue
+      const next = await commit(held, fresh, now)
+      if (!out.changed.includes(seed.id)) out.changed.push(seed.id)
+      if (held.round.status === 'draft' && next.round.status === 'complete') {
+        out.finished.push(seed.id)
+      }
+    }
+  })
+  for (const id of out.changed) notifyScoresChanged(id)
+  return out
+}
+
+/**
+ * Take in a message from the watch. Once this resolves everything in it is on
+ * disk and the native layer may delete its copy.
+ */
+export async function receiveWatchMessage(text: string, now = Date.now()): Promise<ReceiveResult> {
+  const message = parseMessage(text)
+  if (message === 'newer') {
+    await db.linkState.put({ id: `inbox:${randomHex(8)}`, value: text, at: now })
+    return { changed: [], finished: [] }
+  }
+  if (!message || message.kind !== 'watch') return { changed: [], finished: [] }
+  return mergeRounds(message.rounds, now)
+}
+
+/** After an app update: read any messages an older build had to put aside. */
+export async function retryKeptMessages(now = Date.now()): Promise<void> {
+  const kept = await db.linkState.where('id').startsWith('inbox:').toArray()
+  for (const row of kept) {
+    if (parseMessage(row.value) === 'newer') continue
+    await receiveWatchMessage(row.value, now)
+    await db.linkState.delete(row.id)
+  }
+}
+
+/** Forget a round's log and remember it was deleted, so a watch can't revive it. */
+export async function forgetScores(roundId: string, now = Date.now()): Promise<void> {
+  await db.scoreOps.where('round').equals(roundId).delete()
+  await db.linkState.put({ id: `gone:${roundId}`, value: roundId, at: now })
+}

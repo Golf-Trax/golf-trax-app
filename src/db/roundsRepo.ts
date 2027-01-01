@@ -7,7 +7,14 @@ import { markCoursePlayed } from './coursesRepo'
 import type { Gender, HoleEntry, Round, RoundLength } from './types'
 import type { ApiCourse } from '@/api/types'
 import { findTee, formatCourseName } from '@/domain/course'
-import { buildHoles, computeTotals, deriveGir } from '@/domain/round'
+import { buildHoles, computeTotals } from '@/domain/round'
+import {
+  enterHoleScore,
+  entryFromPatch,
+  finishScoredRound,
+  forgetScores,
+  notifyScoresChanged,
+} from './scoreRepo'
 
 /**
  * Create a new draft round from a course + selected tee + round length,
@@ -48,6 +55,7 @@ export async function createDraftRound(
     owner: 'local',
   }
   await db.rounds.add(round)
+  notifyScoresChanged(round.id)
   return round
 }
 
@@ -55,30 +63,6 @@ export async function createDraftRound(
 export async function getRound(id: string): Promise<Round | undefined> {
   const round = await db.rounds.get(id)
   return round && !round.deletedAt ? round : undefined
-}
-
-/** Persist a round, refreshing derived totals and the updatedAt timestamp. */
-export async function saveRound(round: Round): Promise<void> {
-  const totals = computeTotals(round.holes)
-  await db.rounds.put({
-    ...round,
-    totalScore: totals.totalScore,
-    totalPar: totals.totalPar,
-    updatedAt: new Date().toISOString(),
-    dirty: 1,
-  })
-}
-
-/** Patch a single hole within a round (used by auto-save). */
-export async function updateRoundHoles(id: string, holes: HoleEntry[]): Promise<void> {
-  const totals = computeTotals(holes)
-  await db.rounds.update(id, {
-    holes,
-    totalScore: totals.totalScore,
-    totalPar: totals.totalPar,
-    updatedAt: new Date().toISOString(),
-    dirty: 1,
-  })
 }
 
 /**
@@ -90,22 +74,9 @@ export async function updateHoleInRound(
   index: number,
   patch: Partial<HoleEntry>,
 ): Promise<void> {
-  const round = await db.rounds.get(id)
-  if (!round) throw new Error('Round not found')
-  const holes = round.holes.map((h, i) => {
-    if (i !== index) return h
-    const merged: HoleEntry = { ...h, ...patch }
-    merged.gir = deriveGir(merged.par, merged.score, merged.putts)
-    return merged
-  })
-  const totals = computeTotals(holes)
-  await db.rounds.update(id, {
-    holes,
-    totalScore: totals.totalScore,
-    totalPar: totals.totalPar,
-    updatedAt: new Date().toISOString(),
-    dirty: 1,
-  })
+  const hole = (await db.rounds.get(id))?.holes[index]
+  if (!hole) throw new Error('Round not found')
+  await enterHoleScore(id, hole.holeNumber, entryFromPatch(patch))
 }
 
 /** Update a round's free-text notes. */
@@ -145,16 +116,7 @@ export async function hasAnyRound(): Promise<boolean> {
 
 /** Finalize a draft: mark complete, refresh totals, stamp the course as played. */
 export async function finalizeRound(id: string): Promise<void> {
-  const round = await db.rounds.get(id)
-  if (!round) throw new Error('Round not found')
-  const totals = computeTotals(round.holes)
-  await db.rounds.update(id, {
-    status: 'complete',
-    totalScore: totals.totalScore,
-    totalPar: totals.totalPar,
-    updatedAt: new Date().toISOString(),
-    dirty: 1,
-  })
+  const { round } = await finishScoredRound(id)
   await markCoursePlayed(round.courseId, new Date(round.date))
 }
 
@@ -170,12 +132,15 @@ export async function finalizeRound(id: string): Promise<void> {
  * with no account to sync (and reap) it away.
  */
 export async function deleteRound(id: string): Promise<void> {
-  const round = await db.rounds.get(id)
-  if (!round) return
-  const neverSynced = round.version === undefined && (round.owner === undefined || round.owner === 'local')
-  if (neverSynced) {
-    await db.rounds.delete(id)
-    return
-  }
-  await db.rounds.update(id, { deletedAt: new Date().toISOString(), dirty: 1 })
+  const deleted = await db.transaction('rw', db.rounds, db.scoreOps, db.linkState, async () => {
+    const round = await db.rounds.get(id)
+    if (!round) return false
+    const neverSynced =
+      round.version === undefined && (round.owner === undefined || round.owner === 'local')
+    if (neverSynced) await db.rounds.delete(id)
+    else await db.rounds.update(id, { deletedAt: new Date().toISOString(), dirty: 1 })
+    await forgetScores(id)
+    return true
+  })
+  if (deleted) notifyScoresChanged(id)
 }
