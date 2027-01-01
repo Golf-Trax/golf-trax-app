@@ -1,0 +1,159 @@
+// Drives a page over the Chrome DevTools protocol with real touches. Only Node is
+// needed, and it speaks to an Android web view as readily as to desktop Chromium.
+
+export const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
+
+export async function until(what, check, timeoutMs = 30_000) {
+  const end = Date.now() + timeoutMs
+  let last
+  for (;;) {
+    try {
+      const value = await check()
+      if (value) return value
+      last = undefined
+    } catch (err) {
+      last = err
+    }
+    if (Date.now() > end) throw new Error(`Timed out waiting for ${what}`, { cause: last })
+    await sleep(250)
+  }
+}
+
+export class Page {
+  #socket
+  #next = 1
+  #waiting = new Map()
+
+  /** Attach to the app's page behind a DevTools port. */
+  static async attach(port) {
+    const target = await until('a page to drive', async () => {
+      const res = await fetch(`http://127.0.0.1:${port}/json`, { signal: AbortSignal.timeout(5000) })
+      return (await res.json()).find((t) => t.type === 'page' && /^https?:\/\/localhost/.test(t.url))
+    }, 90_000)
+    const page = new Page()
+    page.#socket = new WebSocket(target.webSocketDebuggerUrl)
+    page.#socket.onmessage = ({ data }) => {
+      const { id, result, error } = JSON.parse(data)
+      const call = page.#waiting.get(id)
+      page.#waiting.delete(id)
+      if (error) call?.reject(new Error(error.message))
+      else call?.resolve(result)
+    }
+    page.#socket.onclose = () => {
+      for (const call of page.#waiting.values()) call.reject(new Error('The page went away'))
+      page.#waiting.clear()
+    }
+    await new Promise((resolve, reject) => {
+      page.#socket.onopen = resolve
+      page.#socket.onerror = () => reject(new Error('Could not attach to the page'))
+    })
+    return page
+  }
+
+  close() {
+    this.#socket.close()
+  }
+
+  #send(method, params = {}) {
+    const id = this.#next++
+    return new Promise((resolve, reject) => {
+      this.#waiting.set(id, { resolve, reject })
+      this.#socket.send(JSON.stringify({ id, method, params }))
+    })
+  }
+
+  async run(fn, ...args) {
+    const { result, exceptionDetails } = await this.#send('Runtime.evaluate', {
+      expression: `(${fn})(...${JSON.stringify(args)})`,
+      awaitPromise: true,
+      returnByValue: true,
+    })
+    if (exceptionDetails) {
+      throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text)
+    }
+    return result.value
+  }
+
+  text() {
+    return this.run(() => document.body.innerText)
+  }
+
+  sees(text, timeoutMs) {
+    return until(`"${text}" on screen`, async () => (await this.text()).includes(text), timeoutMs)
+  }
+
+  /** Touch the control with this accessible name: exact, else the one starting with it. */
+  async tap(name) {
+    const { x, y } = await until(`a control named "${name}"`, () =>
+      this.run((wanted) => {
+        const nameOf = (el) =>
+          (el.getAttribute('aria-label') ?? el.labels?.[0]?.innerText ?? el.innerText).replace(/\s+/g, ' ').trim()
+        const all = [...document.querySelectorAll('button, a[href], input')].filter(
+          (el) => !el.disabled && el.getClientRects().length > 0,
+        )
+        const el = all.find((e) => nameOf(e) === wanted) ?? all.find((e) => nameOf(e).startsWith(wanted))
+        if (!el) return null
+        el.scrollIntoView({ block: 'center', behavior: 'instant' })
+        const r = el.getBoundingClientRect()
+        const at = { x: r.x + r.width / 2, y: r.y + r.height / 2 }
+        const top = document.elementFromPoint(at.x, at.y)
+        return top && (el.contains(top) || top.contains(el)) ? at : null
+      }, name),
+    )
+    await this.#send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+    await this.#send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  }
+
+  type(text) {
+    return this.#send('Input.insertText', { text })
+  }
+
+  /** The newest round as IndexedDB holds it: [score, putts, fairway hit] for each hole. */
+  storedRound() {
+    return this.run(async () => {
+      const ask = (request) =>
+        new Promise((resolve, reject) => {
+          request.onsuccess = () => resolve(request.result)
+          request.onerror = () => reject(request.error)
+        })
+      const db = await ask(indexedDB.open('golftrax'))
+      try {
+        const rounds = await ask(db.transaction('rounds').objectStore('rounds').getAll())
+        const round = rounds.sort((a, b) => b.date.localeCompare(a.date))[0]
+        return (
+          round && {
+            id: round.id,
+            status: round.status,
+            holes: round.holes.map((h) => [h.score ?? null, h.putts ?? null, h.fairwayHit ?? null]),
+          }
+        )
+      } finally {
+        db.close()
+      }
+    })
+  }
+}
+
+/** Start a round by hand, with no network: 18 par fours. */
+export async function startRound(page) {
+  await page.tap('New Round')
+  await page.tap('Or add a course manually')
+  await page.tap('Course or club name')
+  await page.type('Power Cut Links')
+  await page.tap('Save & continue')
+  await page.tap('Default')
+  await page.tap('Full 18')
+  await page.tap('Start round')
+  await page.sees('One tap records the hole')
+}
+
+/** A different, legal entry for each hole, so a score on the wrong hole is noticed. */
+export function entryFor(hole) {
+  const putts = (hole % 3) + 1
+  const score = Math.max(4 + (hole % 4), putts + 1)
+  const hit = hole % 2 === 0
+  return {
+    label: `${score}, ${putts} ${putts === 1 ? 'putt' : 'putts'}, fairway ${hit ? 'hit' : 'missed'}`,
+    stored: [score, putts, hit],
+  }
+}

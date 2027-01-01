@@ -56,11 +56,6 @@ obj
 .swa
 swa-cli-output
 
-# Other builds: store apps, test harness, try-it page
-dist-native
-dist-harness
-dist-demo
-
 # Builds packaged into the store apps, the test harness and the try-it page
 dist-native
 dist-harness

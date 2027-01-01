@@ -43,7 +43,8 @@ It is a view computed from ops. Ops are device-local, never go to the cloud.
 - `hole` — absolute hole number (1–18). `0` only for `done`.
 - `field` / `value` — `score` 1–30, `putts` 0–20, `fairway` 0 or 1, `done` 1.
   `null` clears `score`, `putts` or `fairway`. Integers only.
-- `t` — `max(wall clock ms, highest t already held for this round + 1)`.
+- `t` — `max(wall clock ms, highest t already held for this round + 1)`, kept within
+  0–4102444800000 (the year 2100). Outside that range the op is invalid.
 - `device` — `p-`/`w-` + 8 hex digits, minted once per install. `base` is reserved (§4).
 - `over` — ids of every **head** for that hole+field when the op was written.
 
@@ -113,7 +114,8 @@ a phone that lost it. Unknown `v` → ignore the whole message and keep it.
   Receiving a deleted one does nothing.
 
 iOS: `updateApplicationContext` (+ `sendMessage` when reachable, `transferFile`
-over 50 KB). Android: one `DataItem` per side, set urgent. The phone's native
+over 50 KB). Android: one `DataItem` per side, set urgent; over 90 KB the text
+travels as an Asset under the same `message` key. The phone's native
 layer writes each inbound message to disk before handing it to JavaScript, and
 deletes it only after JavaScript reports it stored.
 
@@ -159,6 +161,9 @@ finish = 69.
   `{"cmd":"publish"}` → `{"message":"…"}`,
   `{"cmd":"card","round":"…"}` → `{"holes":[{"holeNumber","score","putts","fairway"}],"done":bool,"conflicts":[{"hole","field","values":[…]}]}`.
   `kill -9` at any moment must lose nothing already replied to.
+  Replies to `receive`, `enter` and `finish`: `{"ok":true}`, or
+  `{"ok":false,"error":"…"}` with nothing stored. `card` for a round the watch no
+  longer holds is an error.
   Kotlin: `gradle -p android/scorecore installDist` → `android/scorecore/build/install/scorecore/bin/scorecore`.
   Swift: `swift run --package-path ios/ScoreCore scorecore`.
 

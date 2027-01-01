@@ -158,6 +158,8 @@ const OP_CASES: unknown[] = [
   { ...good, t: -1 },
   { ...good, t: 1.5 },
   { ...good, t: 1e300 },
+  { ...good, t: 4_102_444_800_000 },
+  { ...good, t: 4_102_444_800_001 },
   { ...good, device: 'x-00000002' },
   { ...good, device: 'w-2' },
   { ...good, over: null },
@@ -239,6 +241,20 @@ export function buildVectors() {
         gone: c.gone,
         rounds: c.phoneOps ? [{ seed: VECTOR_SEED, ops: c.phoneOps }] : [],
       }),
+    })),
+    times: [
+      { held: 5, now: 3 },
+      { held: 5, now: 9 },
+      { held: 4_102_444_800_000, now: 9 },
+      { held: 5, now: 9_000_000_000_000 },
+      { held: 5, now: -4 },
+    ].map((c) => ({
+      ...c,
+      output: finishRound([{ ...good, t: c.held }], 'r1', {
+        device: 'w-00000002',
+        now: c.now,
+        newId: () => 'ffffffffffffffff',
+      })[0].t,
     })),
     merges: Array.from({ length: 60 }, (_, i) => mergeCase(i + 1)),
   }

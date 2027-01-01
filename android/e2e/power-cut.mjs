@@ -1,0 +1,145 @@
+// Plays a round on an Android emulator and cuts its power part way, more than once.
+// Killing the emulator with SIGKILL is a flat battery to the phone inside it: nothing
+// gets to finish or flush. After each restart every score must be there.
+//
+//   node android/e2e/power-cut.mjs <avd name> <phone.apk> <folder for screenshots>
+import assert from 'node:assert/strict'
+import { execFileSync, spawn } from 'node:child_process'
+import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import path from 'node:path'
+import { entryFor, Page, startRound, until } from './webview.mjs'
+
+const [avd, apk, shots] = process.argv.slice(2)
+const APP = 'app.golftrax'
+const SERIAL = 'emulator-5554'
+const DEVTOOLS = 9333
+mkdirSync(shots, { recursive: true })
+
+const adbRaw = (...args) =>
+  execFileSync('adb', ['-s', SERIAL, ...args], { timeout: 120_000, maxBuffer: 64 * 1024 * 1024 })
+const adb = (...args) => adbRaw(...args).toString().trim()
+const screenshot = (name) =>
+  writeFileSync(path.join(shots, `${name}.png`), adbRaw('exec-out', 'screencap', '-p'))
+
+let emulator = null
+
+async function powerOn() {
+  // Locks left by the last SIGKILL.
+  const home = process.env.ANDROID_AVD_HOME ?? path.join(homedir(), '.android/avd')
+  const folder = path.join(home, `${avd}.avd`)
+  for (const f of readdirSync(folder)) {
+    if (f.endsWith('.lock')) rmSync(path.join(folder, f), { recursive: true, force: true })
+  }
+  // A cold boot each time: a snapshot would bring memory back and prove nothing.
+  emulator = spawn(
+    `${process.env.ANDROID_HOME}/emulator/emulator`,
+    ['-avd', avd, '-port', '5554', '-no-window', '-no-audio', '-no-boot-anim', '-no-snapshot', '-gpu', 'swiftshader_indirect'],
+    { detached: true, stdio: ['ignore', 'inherit', 'inherit'] },
+  )
+  await until('the phone to start', () => adb('shell', 'getprop', 'sys.boot_completed') === '1', 300_000)
+  await until('the package manager', () => adb('shell', 'pm', 'path', 'android').startsWith('package:'), 60_000)
+}
+
+/** SIGKILL for the whole process group: the launcher and the machine it runs. */
+async function cutPower() {
+  const gone = new Promise((done) => emulator.once('exit', done))
+  process.kill(-emulator.pid, 'SIGKILL')
+  await gone
+  emulator = null
+  await until('adb to notice', () => {
+    try {
+      return adb('get-state') !== 'device'
+    } catch {
+      return true
+    }
+  })
+}
+
+async function openApp() {
+  adb('shell', 'am', 'start', '-W', '-n', `${APP}/.MainActivity`)
+  const pid = await until('the app to run', () => adb('shell', 'pidof', APP))
+  adb('forward', `tcp:${DEVTOOLS}`, `localabstract:webview_devtools_remote_${pid}`)
+  const page = await Page.attach(DEVTOOLS)
+  await page.sees('GolfTrax', 60_000)
+  return page
+}
+
+/** What each hole should hold once the first `count` are entered. */
+const expected = (count) =>
+  Array.from({ length: 18 }, (_, i) => (i < count ? entryFor(i + 1).stored : [null, null, null]))
+
+async function enterHoles(page, from, to) {
+  for (let hole = from; hole <= to; hole++) {
+    const { label, stored } = entryFor(hole)
+    await page.sees('One tap records the hole')
+    await page.tap(label)
+    await until(`hole ${hole} to be stored`, async () => {
+      const round = await page.storedRound()
+      return JSON.stringify(round.holes[hole - 1]) === JSON.stringify(stored)
+    })
+  }
+}
+
+try {
+  await powerOn()
+  adb('install', '-r', apk)
+  let page = await openApp()
+  screenshot('phone-1-home')
+  await startRound(page)
+  screenshot('phone-2-first-hole')
+
+  let entered = 0
+  for (const upTo of [4, 11]) {
+    await enterHoles(page, entered + 1, upTo)
+    entered = upTo
+    await cutPower()
+    console.log(`Power cut after hole ${upTo}`)
+
+    await powerOn()
+    page = await openApp()
+    await page.sees(`thru ${upTo}/18`)
+    assert.deepEqual((await page.storedRound()).holes, expected(upTo))
+    screenshot(`phone-3-after-power-cut-${upTo}`)
+    console.log(`All ${upTo} holes are there`)
+    await page.tap('Resume')
+  }
+
+  // Android's back button leaves the round without harming it.
+  await page.sees('One tap records the hole')
+  adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+  await page.sees('Resume')
+  await page.tap('Resume')
+
+  await enterHoles(page, entered + 1, 18)
+  await page.tap('Review & Finish')
+  await page.tap('Save round')
+  await until('the round to be finished', async () => (await page.storedRound()).status === 'complete')
+  screenshot('phone-4-finished')
+  // The vault's own copy is the only one the next step leaves.
+  await until('the vault to hold the finished round', () =>
+    adb('shell', `run-as ${APP} sh -c 'cat files/vault/*.txt'`).includes('"status":"complete"'),
+  )
+  page.close()
+
+  // The web view's database is lost altogether: the vault brings the round back.
+  adb('shell', 'am', 'force-stop', APP)
+  adb('shell', 'run-as', APP, 'rm', '-rf', 'app_webview')
+  page = await openApp()
+  const round = await until('the round to return from the vault', () => page.storedRound())
+  assert.equal(round.status, 'complete')
+  assert.deepEqual(round.holes, expected(18))
+  screenshot('phone-5-restored-from-vault')
+  console.log('All 18 holes came back from the vault')
+  page.close()
+} catch (err) {
+  try {
+    screenshot('phone-failure')
+    writeFileSync(path.join(shots, 'logcat.txt'), adbRaw('logcat', '-d', '-t', '5000'))
+  } catch {
+    // The phone may be off; the first error is the one to report.
+  }
+  throw err
+} finally {
+  if (emulator) process.kill(-emulator.pid, 'SIGKILL')
+}

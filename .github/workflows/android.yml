@@ -1,0 +1,171 @@
+name: Android
+
+on:
+  pull_request:
+    paths:
+      - 'android/**'
+      - 'conformance/**'
+      - 'src/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'capacitor.config.ts'
+      - 'vite.config.ts'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  scorecore:
+    name: Score core (Kotlin)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+          cache-dependency-path: android/scorecore/*.kts
+      # Built on its own, the way the offline round tests build it.
+      - run: android/gradlew -p android/scorecore test installDist
+
+  build:
+    name: Phone and watch apps
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24 # the Capacitor CLI's minimum
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+          cache-dependency-path: |
+            android/*.gradle
+            android/*/build.gradle*
+            android/gradle/wrapper/gradle-wrapper.properties
+      - run: npm ci
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1
+      - name: Build the web app for the phone
+        run: npm run build:native
+        env:
+          # The build must ignore a key left in the environment.
+          VITE_GOLF_API_KEY: must-not-ship
+      - name: No API key in the build
+        run: '! grep -r must-not-ship dist-native'
+      - run: npx cap sync android
+      - name: The committed Capacitor files are current
+        run: git diff --exit-code -- android
+      - name: Unit tests, lint and debug builds
+        working-directory: android
+        run: >-
+          ./gradlew --continue
+          :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+          :wear:testDebugUnitTest :wear:lintDebug :wear:assembleDebug
+      - name: The shrunk phone build also compiles
+        working-directory: android
+        run: ./gradlew :app:assembleRelease
+      - name: Native libraries suit phones with 16 KB memory pages
+        run: |
+          set -euo pipefail
+          phone=android/app/build/outputs/apk/debug/app-debug.apk
+          watch=android/wear/build/outputs/apk/debug/wear-debug.apk
+          if unzip -Z1 "$phone" | grep '\.so$'; then
+            echo '::error::The phone app is meant to have no native libraries'
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/so"
+          unzip -qo "$watch" -d "$RUNNER_TEMP/so"
+          find "$RUNNER_TEMP/so" -name '*.so' -path '*64*' | while read -r so; do
+            readelf -lW "$so" | awk '$1 == "LOAD" { print $NF }' | while read -r align; do
+              echo "$align $so"
+              [ $((align)) -ge 16384 ]
+            done
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apks
+          path: |
+            android/app/build/outputs/apk/debug/app-debug.apk
+            android/wear/build/outputs/apk/debug/wear-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: reports
+          path: |
+            android/*/build/reports
+          retention-days: 7
+
+  power-cut:
+    name: Emulators (power cut, screenshots)
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      PHONE_IMAGE: system-images;android-36;google_apis;x86_64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: apks
+          path: apks
+      - name: Let this user use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install the emulator and create both devices
+        run: |
+          set -euo pipefail
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          # The newest Wear OS image on offer; its package name has varied by release.
+          "$tools/sdkmanager" --list > packages.txt
+          wear=$(grep -oE 'system-images;android-[0-9]+(\.[0-9]+)?;android-wear(-signed)?;x86_64' packages.txt | sort -uV | tail -1)
+          echo "Watch image: $wear"
+          yes | "$tools/sdkmanager" --install emulator platform-tools "$PHONE_IMAGE" "$wear" > install.txt || { tail -50 install.txt; exit 1; }
+          echo no | "$tools/avdmanager" create avd --force -n phone -k "$PHONE_IMAGE" -d pixel_6
+          echo no | "$tools/avdmanager" create avd --force -n watch -k "$wear" -d wearos_large_round
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+      - name: Play a round through two power cuts and a lost database
+        timeout-minutes: 25
+        run: node android/e2e/power-cut.mjs phone "$(find apks -name app-debug.apk)" screenshots
+      - name: Watch app on a watch
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          mkdir -p screenshots
+          "$ANDROID_HOME/emulator/emulator" -avd watch -port 5556 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect &
+          watch() { adb -s emulator-5556 "$@"; }
+          watch wait-for-device
+          until [ "$(watch shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do sleep 2; done
+          watch install -r "$(find apks -name wear-debug.apk)"
+          watch shell input keyevent KEYCODE_WAKEUP
+          watch shell monkey -p app.golftrax -c android.intent.category.LAUNCHER 1
+          sleep 15
+          watch exec-out screencap -p > screenshots/watch.png
+          watch shell pidof app.golftrax
+          watch emu kill
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: screenshots
+          path: screenshots
+          retention-days: 14

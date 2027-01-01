@@ -61,6 +61,8 @@ const RANGE: Record<ScoreField, [number, number]> = {
   fairway: [0, 1],
   done: [1, 1],
 }
+/** 2100-01-01. Bounds `t` so one corrupt op can't leave no valid time after it. */
+export const MAX_T = 4_102_444_800_000
 const ID = /^(?:[0-9a-f]{16}|base-[0-9]{1,2}-(?:score|putts|fairway))$/
 const DEVICE = /^(?:[pw]-[0-9a-f]{8}|base)$/
 
@@ -71,7 +73,7 @@ export function parseOp(v: unknown, roundId: string, holeNumbers: number[]): Sco
   if (typeof o.id !== 'string' || !ID.test(o.id)) return null
   if (o.round !== roundId) return null
   if (typeof o.device !== 'string' || !DEVICE.test(o.device)) return null
-  if (!Number.isSafeInteger(o.t) || (o.t as number) < 0) return null
+  if (!Number.isSafeInteger(o.t) || (o.t as number) < 0 || (o.t as number) > MAX_T) return null
   const field = o.field as ScoreField
   if (!FIELDS.includes(field)) return null
   if (field === 'done' ? o.hole !== 0 : !holeNumbers.includes(o.hole as number)) return null
@@ -156,7 +158,7 @@ export function conflictsIn(ops: ScoreOp[]): ScoreConflict[] {
 }
 
 function nextTime(ops: ScoreOp[], now: number): number {
-  return ops.reduce((t, o) => Math.max(t, o.t + 1), now)
+  return Math.min(MAX_T, ops.reduce((t, o) => Math.max(t, o.t + 1), Math.max(0, Math.floor(now))))
 }
 
 /**

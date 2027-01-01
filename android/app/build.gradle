@@ -1,0 +1,55 @@
+import groovy.json.JsonSlurper
+
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace = 'app.golftrax'
+    compileSdk = rootProject.ext.compileSdkVersion
+
+    defaultConfig {
+        // Phone and watch share this id, and so must share a signing key and never
+        // a version code: the phone stays below 1,000,000, the watch above it.
+        applicationId = 'app.golftrax'
+        minSdk = rootProject.ext.minSdkVersion
+        targetSdk = rootProject.ext.targetSdkVersion
+        versionCode = providers.gradleProperty('golftraxVersionCode').get().toInteger()
+        versionName = providers.gradleProperty('golftraxVersionName').orNull ?:
+            new JsonSlurper().parse(rootProject.file('../package.json')).version
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled = true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
+    }
+
+    androidResources {
+        // aapt's default drops names starting with "_", which Vite can produce.
+        ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+    }
+
+    lint {
+        // Each has a reason: portrait-only entry screen; versions follow Capacitor;
+        // the target follows Google Play's requirement.
+        disable.addAll(['LockedOrientationActivity', 'DiscouragedApi', 'GradleDependency', 'AndroidGradlePluginVersion', 'OldTargetApi'])
+    }
+}
+
+dependencies {
+    implementation "androidx.appcompat:appcompat:$rootProject.ext.androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$rootProject.ext.androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$rootProject.ext.coreSplashScreenVersion"
+    implementation "com.google.android.gms:play-services-wearable:$rootProject.ext.playServicesWearableVersion"
+    implementation project(':capacitor-android')
+    testImplementation "junit:junit:$rootProject.ext.junitVersion"
+}
+
+apply from: 'capacitor.build.gradle'
