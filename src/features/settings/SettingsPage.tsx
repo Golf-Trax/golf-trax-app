@@ -190,7 +190,10 @@ export function SettingsPage() {
 
       <AccountSection />
 
-      <p className="mt-8 text-center text-sm">
+      <p className="mt-8 flex justify-center gap-6 text-sm">
+        <Link to="/support" className="inline-flex h-11 items-center text-slate-600 underline">
+          Support
+        </Link>
         <Link to="/privacy" className="inline-flex h-11 items-center text-slate-600 underline">
           Privacy policy
         </Link>

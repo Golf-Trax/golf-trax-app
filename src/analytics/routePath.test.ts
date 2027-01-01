@@ -89,6 +89,7 @@ describe('toRouteTitle', () => {
     expect(toRouteTitle('/new/manual')).toBe('Manual course')
     expect(toRouteTitle('/privacy')).toBe('Privacy policy')
     expect(toRouteTitle('/delete-account')).toBe('Delete account')
+    expect(toRouteTitle('/support')).toBe('Support')
   })
 
   it('titles the id-bearing flows by pattern, not by concrete id', () => {

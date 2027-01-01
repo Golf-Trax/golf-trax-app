@@ -92,6 +92,7 @@ const ROUTE_TITLES: Record<string, string> = {
   '/r/:shareId': 'Shared round',
   '/privacy': 'Privacy policy',
   '/delete-account': 'Delete account',
+  '/support': 'Support',
 }
 
 // React Router matches paths case-insensitively (AppLayout.tsx notes this), so

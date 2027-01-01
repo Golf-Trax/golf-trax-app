@@ -16,7 +16,8 @@ options:
 settings:
   base:
     # One version for the phone app, watch app and complication: the App Store refuses
-    # an upload in which they differ. CI can override both on the command line.
+    # an upload in which they differ. ios-release.yml sets both: the version from
+    # package.json, as on Android, and its run number as the build.
     MARKETING_VERSION: 1.0.0
     CURRENT_PROJECT_VERSION: 1
     SWIFT_VERSION: "5.0"
@@ -70,6 +71,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: app.golftrax.watchkitapp
         INFOPLIST_FILE: Watch/Info.plist
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        # Inside the phone app, not beside it, or the archive can't go to the App Store.
+        SKIP_INSTALL: YES
         LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/Frameworks"]
     dependencies:
       - package: ScoreCore
@@ -87,6 +90,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: app.golftrax.watchkitapp.widget
         INFOPLIST_FILE: Widget/Info.plist
         APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
 
   AppTests:
     type: bundle.unit-test

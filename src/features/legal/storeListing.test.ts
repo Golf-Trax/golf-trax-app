@@ -11,6 +11,8 @@ const LIMITS: Record<string, number> = {
   'apple/en-US/description.txt': 4000,
   'apple/en-US/keywords.txt': 100,
   'apple/en-US/release_notes.txt': 4000,
+  'apple/en-US/support_url.txt': 255,
+  'apple/en-US/privacy_url.txt': 255,
   'apple/review_notes.txt': 4000,
   'google/en-US/title.txt': 30,
   'google/en-US/short_description.txt': 80,
@@ -36,6 +38,15 @@ describe('store listing text', () => {
         .map((f) => `${store}/${f.split(path.sep).join('/')}`),
     )
     expect(found.sort()).toEqual(Object.keys(LIMITS).sort())
+  })
+
+  it('links only to pages the website has', () => {
+    const routes = readFileSync(path.resolve(__dirname, '../../router.tsx'), 'utf-8')
+    for (const file of ['support_url.txt', 'privacy_url.txt']) {
+      const url = new URL(read(`apple/en-US/${file}`))
+      expect(url.origin).toBe('https://golftrax.app')
+      expect(routes).toContain(`path: '${url.pathname}'`)
+    }
   })
 
   it('has keywords Apple accepts', () => {

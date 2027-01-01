@@ -68,6 +68,9 @@ const PrivacyPage = lazy(() =>
 const DeleteAccountPage = lazy(() =>
   import('@/features/legal/DeleteAccountPage').then((m) => ({ default: m.DeleteAccountPage })),
 )
+const SupportPage = lazy(() =>
+  import('@/features/legal/SupportPage').then((m) => ({ default: m.SupportPage })),
+)
 
 /**
  * Wrap a lazily-loaded route element in a per-route-keyed error boundary +
@@ -140,6 +143,7 @@ export const router = createRouter([
   { path: '/round/:roundId/summary', element: <RoundSummaryPage /> },
   { path: '/privacy', element: lazyRoute('privacy', <PrivacyPage />) },
   { path: '/delete-account', element: lazyRoute('delete-account', <DeleteAccountPage />) },
+  { path: '/support', element: lazyRoute('support', <SupportPage />) },
   // Normally served by the backend, not here — see SharedRoundPage for what this
   // route does and does not rescue.
   { path: '/r/:shareId', element: lazyRoute('shared-round', <SharedRoundPage />) },

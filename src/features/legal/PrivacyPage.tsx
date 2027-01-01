@@ -231,6 +231,16 @@ export function PrivacyPage({ publisher = PUBLISHER }: { publisher?: Publisher }
         </P>
       </Section>
 
+      <Section title="Help">
+        <P>
+          For anything else, see{' '}
+          <Link className={LINK} to="/support">
+            GolfTrax support
+          </Link>
+          .
+        </P>
+      </Section>
+
       {contactEmail && (
         <Section title="Contact">
           <P>

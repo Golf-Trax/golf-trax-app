@@ -4,7 +4,8 @@
 | --- | --- |
 | `apple/en-US/*.txt` | App Store listing, one file per field |
 | `apple/review_notes.txt` | App Review notes. Add the mailbox address when submitting |
-| `google/en-US/` | Google Play listing and release notes |
+| `google/en-US/` | Google Play listing, release notes, icon and feature graphic |
+| `render-images.mjs` | Redraws those two pictures if the icon changes |
 | `privacy-answers.md` | Privacy, Data safety and rating answers, with the code behind each |
 | `check.mjs` | `node store/check.mjs` before every store build |
 
