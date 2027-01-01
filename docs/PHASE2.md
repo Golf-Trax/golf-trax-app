@@ -379,6 +379,10 @@ copy under a new id (`{id}~1`, as in §11.13). Not copied: our own write whose
 reply was lost, an unpushed delete (it stays deleted), and a restored backup
 older than the server's copy (its note is kept if the server's has none).
 
+Once a tombstone has expired the server can take the same id as new, counting
+`version` from 1 again. A pulled copy with a version no higher than the local
+one, but a later `serverUpdatedAt`, is therefore the current one.
+
 ### 11.3 Tombstone retention = 90 days, then full resync
 
 **Decision:** tombstones carry a Cosmos per-item `ttl` and are GC'd 90 days after
@@ -413,6 +417,11 @@ sign-in, account-adopted local rounds have their `owner` rewritten to the
 
 **Why put the field in 2b, not 2c:** the logout *behavior* is 2c, but the *field*
 must exist in the `version(2)` migration or we pay for a second migration later.
+
+A round also takes the account's `owner` as soon as it is pushed (the server may
+hold it even if no reply arrives) or saved while signed in, so another account
+never receives it. Only a round the server cannot hold (no `version`, never sent)
+is hard-deleted.
 
 Sign-out first pushes outstanding changes. If any cannot be pushed, nothing is
 deleted until the golfer chooses between staying signed in and discarding them.
@@ -487,9 +496,14 @@ idempotent (§11.4, §11.9); compare-and-clear preserves a mid-flight edit.
 Rules live in `domain/restore.ts`. A restore brings back what is missing, never
 replaces data with an older copy (by `updatedAt`), never puts a draft over a
 saved round, and never deletes. The device keeps its `owner` and base `version`.
+A later copy that would change notes or scores the device holds is added beside
+it instead (`{id}~1`) if the device's round has a server history and the backup
+was built on an older `version` or the device has unpushed edits, or if the id is
+already a copy's.
 
 Delete still wins: a deleted id is never made live again. A deleted round is
 restored as a copy under a new id (`{id}~1`, then `~2`, …). If the delete is
 only discovered at the next sync, the client makes that copy then, using the
-local-only `restored` marker, which clears once the server accepts the round.
+local-only `restored` marker, which clears once the server accepts the round or
+the golfer edits it.
 Importing rewinds the pull cursor to 0 so the next sync re-reads server state.

@@ -306,3 +306,34 @@ describe('tombstoneTtlSeconds', () => {
     expect(old).toBe(1)
   })
 })
+
+describe('applyPull when the server recreated a round after its tombstone expired', () => {
+  const remote = round({
+    version: 1,
+    notes: 'recreated',
+    serverUpdatedAt: '2027-01-01T00:00:00.000Z',
+  }) as SyncRound
+  const seen = { owner: ACCOUNT, serverUpdatedAt: '2026-07-01T00:00:00.000Z' }
+
+  it.each([1, 5])('takes it over a clean copy at version %i', (version) => {
+    const local = round({ ...seen, version, dirty: 0, notes: 'old' })
+    expect(applyPull(local, remote, ACCOUNT).round.notes).toBe('recreated')
+  })
+
+  it('takes it over a synced tombstone', () => {
+    const local = round({ ...seen, version: 2, dirty: 0, deletedAt: seen.serverUpdatedAt })
+    expect(applyPull(local, remote, ACCOUNT).round.deletedAt).toBeUndefined()
+  })
+
+  it('does not leave an edit stuck on the old version, and keeps both', () => {
+    const local = round({ ...seen, version: 5, dirty: 1, notes: 'mine' })
+    const result = applyPull(local, remote, ACCOUNT)
+    expect(result.round.notes).toBe('recreated')
+    expect(result.revived?.notes).toBe('mine')
+  })
+
+  it('still ignores a copy the server wrote earlier than the local one', () => {
+    const local = round({ owner: ACCOUNT, version: 5, serverUpdatedAt: '2027-02-01T00:00:00.000Z' })
+    expect(applyPull(local, remote, ACCOUNT).changed).toBe(false)
+  })
+})

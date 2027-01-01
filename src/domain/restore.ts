@@ -78,6 +78,33 @@ export interface RoundMerge {
   write: Round | null
 }
 
+/** Whether writing `incoming` over `local` would change something `local` holds. */
+function wouldWipe(incoming: Round, local: Round): boolean {
+  if (incoming.notes !== undefined && local.notes !== undefined && incoming.notes !== local.notes) {
+    return true
+  }
+  return local.holes.some((mine) => {
+    const theirs = incoming.holes.find((h) => h.holeNumber === mine.holeNumber)
+    return (['score', 'putts', 'fairwayHit'] as const).some(
+      (key) => mine[key] !== undefined && mine[key] !== theirs?.[key],
+    )
+  })
+}
+
+/**
+ * Whether `incoming`, though edited later, may not have seen what the device's
+ * copy holds, so that neither should replace the other. That is so when the
+ * device's copy has a server history and either the backup was built on an older
+ * version of it or the device has edits not yet pushed; and when the id is a
+ * copy's (`~N`), which two separate edits can arrive at independently.
+ */
+function conflicts(incoming: Round, local: Round): boolean {
+  if (!supersedes(incoming, local) || !wouldWipe(incoming, local)) return false
+  if (/~\d+$/.test(incoming.id)) return true
+  const version = local.version ?? 0
+  return version > 0 && (local.dirty === 1 || (incoming.version ?? 0) < version)
+}
+
 /** Merge one live backup round into the device's live round of the same id. */
 function mergeLive(local: Round, incoming: Round, now: string): RoundMerge {
   if (supersedes(incoming, local)) {
@@ -87,6 +114,7 @@ function mergeLive(local: Round, incoming: Round, now: string): RoundMerge {
     // Sync bookkeeping stays the device's. A higher version on the incoming
     // copy means it descends from a later server write, so that is its base.
     next.owner = local.owner
+    if (local.sent) next.sent = local.sent
     const version = Math.max(local.version ?? 0, incoming.version ?? 0)
     if (version > 0) next.version = version
     else delete next.version
@@ -101,7 +129,14 @@ function mergeLive(local: Round, incoming: Round, now: string): RoundMerge {
   if (local.notes === undefined && incoming.notes) {
     return {
       outcome: 'updated',
-      write: { ...local, notes: incoming.notes, updatedAt: now, dirty: 1, restored: 1 },
+      write: {
+        ...local,
+        notes: incoming.notes,
+        updatedAt: now,
+        dirty: 1,
+        // Unpushed edits are not a restored copy, and must not yield to the server.
+        ...(local.dirty === 1 ? {} : { restored: 1 as const }),
+      },
     }
   }
   const same = timeOf(incoming.updatedAt) === timeOf(local.updatedAt) && incoming.status === local.status
@@ -136,6 +171,13 @@ export function mergeRound(
     })
     local = find(candidate.id)
   }
+  // Keep both rather than wipe one.
+  while (local && !local.deletedAt && conflicts(candidate, local)) {
+    candidate = asRestoredCopy({ ...candidate, id: local.id, owner: local.owner })
+    local = find(candidate.id)
+  }
+  // The copy's own id was deleted: move along the chain as above.
+  if (local?.deletedAt) return mergeRound(candidate, find, now)
   if (!local) return { outcome: 'added', write: { ...candidate, dirty: 1, restored: 1 } }
   return mergeLive(local, candidate, now)
 }

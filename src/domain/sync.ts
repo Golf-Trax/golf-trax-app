@@ -153,10 +153,15 @@ export function applyPull(local: Round | null, remote: SyncRound, accountId: str
 
   const lv = versionOf(local)
   const rv = versionOf(remote)
-  if (rv < lv) return { round: local, changed: false }
+  // A version no higher, yet written later, means the server forgot the round
+  // (its tombstone expired) and took it as new, counting from 1 again. That copy
+  // is the current one; without this the local one could never sync again.
+  const recreated =
+    rv <= lv && (remote.serverUpdatedAt ?? '') > (local.serverUpdatedAt ?? remote.serverUpdatedAt ?? '')
+  if (rv < lv && !recreated) return { round: local, changed: false }
   // Equal version: delete wins over a live local edit (§11.2), else keep local
   // (identical content, or a pending dirty edit awaiting its next push).
-  if (rv === lv && !(isTombstone(remote) && !isTombstone(local))) {
+  if (rv === lv && !recreated && !(isTombstone(remote) && !isTombstone(local))) {
     return { round: local, changed: false }
   }
 

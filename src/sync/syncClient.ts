@@ -80,12 +80,14 @@ async function pushChanges(token: string, userId: string): Promise<void> {
     const snapshots = new Map(
       page.map((r) => [r.id, { updatedAt: r.updatedAt, deletedAt: r.deletedAt }]),
     )
-    // Record what is about to be sent, in case the reply never arrives.
+    // Record what is about to be sent, in case the reply never arrives. The
+    // server may hold it from here on, so it is this account's round now.
     await db.rounds
       .where('id')
       .anyOf(page.map((r) => r.id))
       .modify((r) => {
         r.sent = [...(r.sent ?? []), r.updatedAt].slice(-10)
+        if (!r.owner || r.owner === 'local') r.owner = userId
       })
     const res = await apiFetch('sync/push', token, {
       method: 'POST',

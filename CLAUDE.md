@@ -205,8 +205,9 @@ Sync invariants worth knowing before touching this area (full spec in
 - **Only completed rounds sync**; drafts stay device-local.
 - `Round.dirty` is stored as `0 | 1`, not a boolean, because **Dexie cannot index
   booleans** (the push query is `where('dirty').equals(1)`).
-- `owner` is `'local'` for pre-sign-in rounds; on first push after sign-in they're
-  adopted into the account. **Logout clears account-owned rounds but keeps
+- `owner` is `'local'` for pre-sign-in rounds; they're adopted into the account
+  when first pushed (even if no reply arrives), and a round saved while signed in
+  is that account's at once. **Logout clears account-owned rounds but keeps
   `owner === 'local'`** — this is what makes sign-out safe on a shared device.
   It never silently drops unpushed changes (§11.5).
 - **An unpushed edit is never discarded** by a pull: if it loses, it is kept as a
