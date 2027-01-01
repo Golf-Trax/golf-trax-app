@@ -165,11 +165,15 @@ describe('a refresh before the write commits', () => {
       setItem: (k: string, v: string) => items.set(k, v),
       removeItem: (k: string) => items.delete(k),
     })
+    // Neither write lands, as when the page unloads first.
+    const never = () => new Promise(() => {}) as never
+    const holeWrite = vi.spyOn(db, 'transaction').mockImplementationOnce(never)
+    const notesWrite = vi.spyOn(db.rounds, 'update').mockImplementationOnce(never)
     tap(0, 4)
-    saveNotes(ID, 'windy')
-    stashUnsaved() // what `pagehide` does, before either write has landed
-    await settle()
-    await db.rounds.put(round()) // as if both writes had been aborted
+    saveNotes(ID, 'windy', '')
+    stashUnsaved() // what `pagehide` does
+    holeWrite.mockRestore()
+    notesWrite.mockRestore()
     await recoverUnsaved()
     expect(await row()).toMatchObject({ notes: 'windy', totalScore: 4 })
     expect(items.size).toBe(0)
