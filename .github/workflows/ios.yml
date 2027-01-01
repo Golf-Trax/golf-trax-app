@@ -1,7 +1,10 @@
 name: iOS
 
+# Mac minutes cost far more than Linux ones in a private repository. There, the Mac jobs run
+# only on a pull request labelled 'mac-tests', or when this workflow is started by hand.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
     paths:
       - ios/**
       - conformance/**
@@ -28,7 +31,7 @@ jobs:
       fail-fast: false
       matrix:
         # Linux too: the package promises it, and the test harness runs its CLI there.
-        os: [xcode-27, ubuntu-24.04]
+        os: ${{ fromJSON((!github.event.repository.private || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'mac-tests')) && '["xcode-27", "ubuntu-24.04"]' || '["ubuntu-24.04"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -97,6 +100,7 @@ jobs:
     name: iPhone and Watch apps
     # Capacitor 9 needs Xcode 27, which macos-latest does not have yet.
     runs-on: xcode-27
+    if: ${{ !github.event.repository.private || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'mac-tests') }}
     timeout-minutes: 40
     env:
       DERIVED: ${{ github.workspace }}/ios/build
@@ -142,6 +146,7 @@ jobs:
   watch-touch:
     name: Touch tests on the watch
     runs-on: xcode-27
+    if: ${{ !github.event.repository.private || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'mac-tests') }}
     timeout-minutes: 40
     env:
       DERIVED: ${{ github.workspace }}/ios/build
@@ -217,6 +222,7 @@ jobs:
     name: Pictures (${{ matrix.device }})
     needs: apps
     runs-on: xcode-27
+    if: ${{ !github.event.repository.private || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'mac-tests') }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
