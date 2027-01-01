@@ -36,4 +36,31 @@ class CliTest {
         }
         dir.deleteRecursively()
     }
+
+    @Test
+    fun tellsItsStateAndUsesGivenIds() {
+        val dir = Files.createTempDirectory("cli").toFile()
+        WatchStore(dir, newDevice = "w-00c0ffee").use { s ->
+            fun ask(line: String) = Json.write(run(s, line))
+            val seed = """{"id":"r1","courseId":"c","courseName":"C","clubName":"C","gender":"male","teeName":"T",""" +
+                """"roundLength":"front9","date":"d","holes":[{"holeNumber":7,"par":4,"handicap":1,"yardage":410}]}"""
+            val phone = Json.write(
+                mapOf("cmd" to "receive", "message" to """{"v":1,"kind":"phone","device":"p-00000001","active":"r1","rounds":[{"seed":$seed,"ops":[]}]}"""),
+            )
+            val state = """{"cmd":"state"}"""
+            assertEquals("""{"device":"w-00c0ffee","active":null,"lacking":null,"onPhone":[]}""", ask(state))
+            ask(phone)
+            assertEquals("""{"device":"w-00c0ffee","active":"r1","lacking":[],"onPhone":[]}""", ask(state))
+            fun finish(ids: String) = """{"cmd":"finish","round":"r1","now":9,"ids":$ids}"""
+            val id = "00000000000000aa"
+            for (bad in listOf("null", "[]", """["AA"]""", """["$id","$id"]""")) {
+                assertFailsWith<IllegalArgumentException>(bad) { run(s, finish(bad)) }
+            }
+            ask(finish("""["$id"]"""))
+            assertFailsWith<IllegalArgumentException>("used already") { run(s, finish("""["$id"]""")) }
+            ask(phone)
+            assertEquals("""{"device":"w-00c0ffee","active":"r1","lacking":["$id"],"onPhone":[]}""", ask(state))
+        }
+        dir.deleteRecursively()
+    }
 }

@@ -294,6 +294,30 @@ final class StoreTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(try store.accept(phoneMessage([level], active: round, sentAt: 6)), ScoreStore.Receipt())
     }
 
+    /// A finished round the phone never showed it had, and now doesn't list, never got there.
+    func testAnUnlistedFinishedRoundIsAGap() throws {
+        let store = try started()
+        try store.finish(round: round, now: 1000)
+        let ids = Set(try XCTUnwrap(store.round(round)?.ops).map { $0.id })
+        let week = ScoreStore.phoneListsFinished
+        let answer = ScoreStore.Receipt(changed: false, shouldPublish: true)
+        XCTAssertEqual(try store.accept(phoneMessage([], active: round, sentAt: 2000)), answer)
+        XCTAssertEqual(store.lacking, ids)
+        // Once for each gap, as for a round it lists.
+        XCTAssertEqual(try store.accept(phoneMessage([], active: round, sentAt: week + 1000)), ScoreStore.Receipt())
+        XCTAssertEqual(store.lacking, ids)
+        // After a week the phone leaves finished rounds out, so silence says nothing.
+        XCTAssertEqual(try store.accept(phoneMessage([], active: round, sentAt: week + 1001)), ScoreStore.Receipt())
+        XCTAssertEqual(store.lacking, [])
+    }
+
+    func testAnUnlistedUnfinishedRoundIsNoGap() throws {
+        let store = try started()
+        try store.enter(round: round, hole: 1, entry: ScoreEntry(score: .set(5)), now: 1)
+        XCTAssertEqual(try store.accept(phoneMessage([], active: round, sentAt: 2)), ScoreStore.Receipt())
+        XCTAssertEqual(store.lacking, [])
+    }
+
     func testAClockSetBack() throws {
         let hour = ScoreStore.clockCorrection
         let first = LinkRound(seed: sampleSeed("first"), ops: [])

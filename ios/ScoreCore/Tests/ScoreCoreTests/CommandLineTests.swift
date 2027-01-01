@@ -119,6 +119,35 @@ final class CommandLineTests: TemporaryDirectoryTestCase {
         }
     }
 
+    private func finish(_ ids: [String]) -> JSON {
+        .object(["cmd": .string("finish"), "round": .string("round-1"), "now": .int(9),
+                 "ids": .array(ids.map { JSON.string($0) })])
+    }
+
+    func testStateAndGivenIds() throws {
+        let store = folder("store")
+        let session = try Session(arguments: ["--dir", store.path, "--device", "w-00c0ffee"])
+        defer { session.kill() }
+        let state = JSON.object(["cmd": .string("state")])
+        func expected(active: JSON, lacking: JSON) -> JSON {
+            .object(["device": .string("w-00c0ffee"), "active": active, "lacking": lacking, "onPhone": .array([])])
+        }
+        XCTAssertEqual(try session.ask(state), expected(active: .null, lacking: .null))
+        _ = try session.ask(receive)
+        XCTAssertEqual(try session.ask(state), expected(active: .string("round-1"), lacking: .array([])))
+
+        let id = "00000000000000aa"
+        for bad in [[], ["AA"], [id, id]] {
+            XCTAssertEqual(try session.ask(finish(bad))["ok"], JSON.bool(false))
+        }
+        XCTAssertEqual(try session.ask(finish([id]))["ok"], JSON.bool(true))
+        XCTAssertEqual(try session.ask(finish([id]))["ok"], JSON.bool(false), "used already")
+        // The phone's list is still empty of scores, so it lacks the finish.
+        _ = try session.ask(receive)
+        XCTAssertEqual(try session.ask(state),
+                       expected(active: .string("round-1"), lacking: .array([.string(id)])))
+    }
+
     func testRefusedCommandsStoreNothing() throws {
         let session = try Session(folder("store"))
         defer { session.kill() }
@@ -168,6 +197,7 @@ final class CommandLineTests: TemporaryDirectoryTestCase {
     func testUsage() throws {
         XCTAssertEqual(try Session(arguments: []).finish(), 2)
         XCTAssertEqual(try Session(arguments: ["--store", "x"]).finish(), 2)
+        XCTAssertEqual(try Session(arguments: ["--dir", "x", "--device", "p-00000001"]).finish(), 2)
     }
 
     func testKillLosesNothingRepliedTo() throws {

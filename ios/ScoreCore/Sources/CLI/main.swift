@@ -48,6 +48,33 @@ func change(_ command: JSON, _ key: String) throws -> FieldChange {
     return .set(number)
 }
 
+/// Ids a test wants used for the ops of one tap, in order.
+var givenIds: [String] = []
+
+func newId() -> String {
+    givenIds.isEmpty ? ScoreStore.randomId() : givenIds.removeFirst()
+}
+
+func isHex(_ text: String, _ count: Int) -> Bool {
+    text.utf8.count == count && text.utf8.allSatisfy { ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x66) }
+}
+
+/// One id for each op the command could write, so that they can't run out half-way.
+func takeIds(_ command: JSON, _ count: Int, _ store: ScoreStore) throws {
+    givenIds = []
+    guard let value = command["ids"] else { return }
+    let ids = (value.arrayValue ?? []).compactMap { $0.stringValue }.filter { isHex($0, 16) }
+    guard ids.count == count, value.arrayValue?.count == count else {
+        throw CommandError(description: "ids must be \(count) ids of 16 hex digits")
+    }
+    let round = command["round"]?.stringValue.flatMap { store.round($0) }
+    let used = Set((round?.ops ?? []).map { $0.id })
+    guard Set(ids).count == count, used.isDisjoint(with: ids) else {
+        throw CommandError(description: "ids must be new ones")
+    }
+    givenIds = ids
+}
+
 func run(_ line: String, _ store: ScoreStore) throws -> JSON {
     guard let command = JSON(parsing: line), command.objectValue != nil else {
         throw CommandError(description: "not a JSON object")
@@ -64,9 +91,11 @@ func run(_ line: String, _ store: ScoreStore) throws -> JSON {
         let entry = ScoreEntry(score: try change(command, "score"),
                                putts: try change(command, "putts"),
                                fairway: try change(command, "fairway"))
+        try takeIds(command, 3, store)
         try store.enter(round: field(command, "round"), hole: hole, entry: entry, now: timestamp(command))
         return ok
     case "finish":
+        try takeIds(command, 1, store)
         try store.finish(round: field(command, "round"), now: timestamp(command))
         return ok
     case "publish":
@@ -74,6 +103,13 @@ func run(_ line: String, _ store: ScoreStore) throws -> JSON {
     case "card":
         guard let card = store.card(try field(command, "round")) else { throw StoreError.unknownRound }
         return card.json
+    case "state":
+        return .object([
+            "device": .string(store.device),
+            "active": store.active.map { JSON.string($0) } ?? .null,
+            "lacking": store.lacking.map { JSON.array($0.sorted().map { JSON.string($0) }) } ?? .null,
+            "onPhone": .array(store.rounds.filter { $0.seed != nil && $0.isOnPhone }.map { JSON.string($0.id) }),
+        ])
     default:
         throw CommandError(description: "unknown cmd")
     }
@@ -91,15 +127,17 @@ func lock(_ directory: URL) throws {
 }
 
 let arguments = CommandLine.arguments
-guard arguments.count == 3, arguments[1] == "--dir" else {
-    fail("usage: scorecore --dir <store>", code: 2)
+let givenDevice = arguments.count == 5 && arguments[3] == "--device" ? arguments[4] : nil
+guard arguments.count == 3 || givenDevice.map({ $0.hasPrefix("w-") && isHex(String($0.dropFirst(2)), 8) }) == true,
+      arguments[1] == "--dir" else {
+    fail("usage: scorecore --dir <store> [--device w-<8 hex digits>]", code: 2)
 }
 
 do {
     let directory = URL(fileURLWithPath: arguments[2], isDirectory: true)
     try DurableFile.createDirectory(directory)
     try lock(directory)
-    let store = try ScoreStore(directory: directory)
+    let store = try ScoreStore(directory: directory, newDevice: givenDevice, newId: newId)
     while let line = readLine() {
         if line.allSatisfy({ $0.isWhitespace }) { continue }
         do {

@@ -83,10 +83,11 @@ public struct Outbox {
 /// says nothing: each side leaves out old ones.
 public func missingOps(from other: [LinkRound], held: [LinkRound]) -> Set<String> {
     var missing = Set<String>()
-    for theirs in other {
-        guard let mine = held.first(where: { sameText($0.seed.id, theirs.seed.id) }) else { continue }
-        missing.formUnion(mine.ops.map { $0.id })
-        missing.subtract(theirs.ops.map { $0.id })
+    for mine in held {
+        let theirs = other.filter { sameText($0.seed.id, mine.seed.id) }
+        if theirs.isEmpty { continue }
+        let known = Set(theirs.flatMap { $0.ops.map { $0.id } })
+        missing.formUnion(mine.ops.map { $0.id }.filter { !known.contains($0) })
     }
     return missing
 }

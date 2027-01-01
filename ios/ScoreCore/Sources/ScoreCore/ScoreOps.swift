@@ -120,6 +120,11 @@ func sameText(_ a: String, _ b: String) -> Bool {
     a.utf8.elementsEqual(b.utf8)
 }
 
+func sameChoice(_ a: String?, _ b: String?) -> Bool {
+    guard let a, let b else { return a == nil && b == nil }
+    return sameText(a, b)
+}
+
 /// Order by code unit, as JavaScript does. Swift's `<` uses Unicode collation rules instead.
 func textPrecedes(_ a: String, _ b: String) -> Bool {
     a.utf16.lexicographicallyPrecedes(b.utf16)

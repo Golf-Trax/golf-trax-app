@@ -8,6 +8,8 @@ on:
       - src/**
       - package.json
       - capacitor.config.ts
+      - android/scorecore/**
+      - scripts/watch-parity.py
       - .github/workflows/ios.yml
       - .github/actions/ios-project/**
   workflow_dispatch:
@@ -53,6 +55,42 @@ jobs:
           name: scorecore-swift-linux
           path: ios/build/cli/scorecore
           if-no-files-found: error
+          retention-days: 14
+
+  watch-parity:
+    name: Both watch cores behave the same
+    needs: score-core
+    # The upload is what this needs, not the macOS tests.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: scorecore-swift-linux
+          path: swift-cli
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+          cache-dependency-path: android/scorecore/*.kts
+      - run: android/gradlew -p android/scorecore installDist
+      # New sequences on every run; a failure prints its seed, and posts the shortest
+      # sequence that shows it on the check itself.
+      - name: Random sequences against Swift and Kotlin
+        run: |
+          chmod +x swift-cli/scorecore
+          python3 scripts/watch-parity.py swift-cli/scorecore \
+            android/scorecore/build/install/scorecore/bin/scorecore \
+            --sequences 600 --at-least 200 --seconds 150 --shrink-seconds 45 --out parity-failure.json
+      - uses: actions/upload-artifact@v4
+        if: ${{ failure() }}
+        with:
+          name: watch-parity-failure
+          path: parity-failure.json
+          if-no-files-found: ignore
           retention-days: 14
 
   apps:

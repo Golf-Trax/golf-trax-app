@@ -85,8 +85,8 @@ struct StoreRecord {
         onPhone = (json["onPhone"]?.arrayValue ?? []).compactMap { $0.stringValue }
         notOnPhone = (json["notOnPhone"]?.arrayValue ?? []).compactMap { $0.stringValue }
         phone = json["phone"]?.stringValue
-        if let sentAt = json["activeAt"]?.numberValue {
-            active = .set(json["active"]?.stringValue, sentAt: sentAt)
+        if let sentAt = json["activeAt"] {
+            active = .set(json["active"]?.stringValue, sentAt: sentAt.numberValue ?? 0)
         }
     }
 }
@@ -173,7 +173,13 @@ public final class ScoreStore {
 
     public let device: String
 
-    public init(directory: URL, newId: @escaping () -> String = ScoreStore.randomId) throws {
+    /// Ids of ops held here that the latest phone message shows the phone does not have.
+    /// nil until a message arrives; not kept across restarts.
+    public private(set) var lacking: Set<String>?
+
+    /// `newDevice` is used, if given, when the store has no device id yet.
+    public init(directory: URL, newDevice: String? = nil,
+                newId: @escaping () -> String = ScoreStore.randomId) throws {
         self.newId = newId
         newerMessage = directory.appendingPathComponent("newer-message.json")
         try DurableFile.createDirectory(directory)
@@ -189,7 +195,7 @@ public final class ScoreStore {
         if let known = loaded.device {
             device = known
         } else {
-            let minted = ScoreStore.randomDevice()
+            let minted = newDevice ?? ScoreStore.randomDevice()
             var record = StoreRecord()
             record.device = minted
             try journal.append(record.json.text)
@@ -261,10 +267,9 @@ public final class ScoreStore {
         switch parseMessage(text) {
         case .phone(let message):
             let changed = try receive(message)
-            let held = state.rounds.compactMap { round in
-                round.seed.map { LinkRound(seed: $0, ops: round.ops) }
-            }
-            let hasGap = gapAnswer.isDue(missingOps(from: message.rounds, held: held))
+            let missing = opsMissing(from: message)
+            lacking = missing
+            let hasGap = gapAnswer.isDue(missing)
             return Receipt(changed: changed, shouldPublish: changed || hasGap)
         case .newer:
             try DurableFile.replace(newerMessage, with: Array(text.utf8))
@@ -292,18 +297,45 @@ public final class ScoreStore {
         return sentAt - Double(done) > ScoreStore.phoneListsFinished
     }
 
+    /// What is held here and not in `message`, in rounds where that means the phone lacks
+    /// it: those it lists, and those it ought to, finished within the week.
+    private func opsMissing(from message: PhoneMessage) -> Set<String> {
+        var held: [LinkRound] = []
+        var unlisted = Set<String>()
+        for round in state.rounds {
+            guard let seed = round.seed else { continue }
+            if message.rounds.contains(where: { sameText($0.seed.id, round.id) }) {
+                held.append(LinkRound(seed: seed, ops: round.ops))
+            } else if round.finishedAt != nil, !isPastListing(round, sentAt: message.sentAt) {
+                unlisted.formUnion(round.ops.map { $0.id })
+            }
+        }
+        return missingOps(from: message.rounds, held: held).union(unlisted)
+    }
+
     private func receive(_ message: PhoneMessage) throws -> Bool {
         var record = StoreRecord()
         for incoming in message.rounds {
-            if let held = round(incoming.seed.id), held.seed != nil {
-                record.ops += freshOps(held.ops, incoming.ops)
+            let held = round(incoming.seed.id)
+            let known = held?.seed
+                ?? record.rounds.first(where: { sameText($0.seed.id, incoming.seed.id) })?.seed
+                ?? incoming.seed
+            // The holes are fixed when the round is first seen; a later list can't add any.
+            let numbers = known.holeNumbers
+            let ops = incoming.ops.filter { $0.field == .done || numbers.contains($0.hole) }
+            if let held, held.seed != nil {
+                let already = held.ops + record.ops.filter { sameText($0.round, held.id) }
+                record.ops += freshOps(already, ops)
+            } else if let index = record.rounds.firstIndex(where: { sameText($0.seed.id, incoming.seed.id) }) {
+                record.rounds[index].ops = mergeOps(record.rounds[index].ops, ops)
             } else {
-                record.rounds.append(incoming)
+                record.rounds.append(LinkRound(seed: known, ops: ops))
             }
         }
         let active = activeRound(after: message)
-        if state.phone == nil || active != state.active {
-            record.active = .set(active, sentAt: message.sentAt)
+        let isNewChoice = !sameChoice(active, state.active)
+        if state.phone == nil || isNewChoice {
+            record.active = .set(active, sentAt: message.sentAt.isFinite ? message.sentAt : 0)
         }
         let isSamePhone = state.phone.map { sameText($0, message.device) } ?? false
         if !isSamePhone { record.phone = message.device }
@@ -329,7 +361,6 @@ public final class ScoreStore {
             }
         }
         if record.isEmpty { return false }
-        let isNewChoice = active != state.active
         try commit(record)
         if isNewChoice { picked = nil }
         return true
@@ -341,18 +372,25 @@ public final class ScoreStore {
         guard let held = round(id), let seed = held.seed else { throw StoreError.unknownRound }
         guard seed.hole(hole) != nil else { throw StoreError.unknownHole }
         guard entry.isValid else { throw StoreError.invalidValue }
-        let ops = enterScore(held.ops, round: held.id, hole: hole, entry: entry, context: context(now))
+        let ops = enterScore(held.ops, round: held.id, hole: hole, entry: entry, context: context(held, now))
         return try commit(ops)
     }
 
     @discardableResult
     public func finish(round id: String, now: Int64) throws -> [ScoreOp] {
         guard let held = round(id), held.seed != nil else { throw StoreError.unknownRound }
-        return try commit(finishRound(held.ops, round: held.id, context: context(now)))
+        return try commit(finishRound(held.ops, round: held.id, context: context(held, now)))
     }
 
-    private func context(_ now: Int64) -> OpContext {
-        OpContext(device: device, now: now, newId: newId)
+    private func context(_ held: HeldRound, _ now: Int64) -> OpContext {
+        // An id used twice would make the second op look like one already held.
+        var used = Set(held.ops.map { $0.id })
+        let newId = self.newId
+        return OpContext(device: device, now: now) {
+            var id = newId()
+            while !used.insert(id).inserted { id = newId() }
+            return id
+        }
     }
 
     private func commit(_ ops: [ScoreOp]) throws -> [ScoreOp] {

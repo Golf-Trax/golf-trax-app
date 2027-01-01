@@ -138,7 +138,8 @@ public enum JSON: Equatable, Sendable {
 struct JSONParser {
     private let bytes: [UInt8]
     private var index = 0
-    private static let maxDepth = 100
+    /// Bounded, so hostile input is an error rather than a stack overflow.
+    private static let maxDepth = 200
 
     init(_ bytes: [UInt8]) {
         self.bytes = bytes
@@ -175,12 +176,11 @@ struct JSONParser {
     }
 
     private mutating func value(depth: Int) -> JSON? {
-        guard depth < JSONParser.maxDepth else { return nil }
         skipSpace()
         guard let byte = current else { return nil }
         switch byte {
-        case UInt8(ascii: "{"): return object(depth: depth)
-        case UInt8(ascii: "["): return array(depth: depth)
+        case UInt8(ascii: "{"): return depth < JSONParser.maxDepth ? object(depth: depth) : nil
+        case UInt8(ascii: "["): return depth < JSONParser.maxDepth ? array(depth: depth) : nil
         case UInt8(ascii: "\""): return string().map { JSON.string($0) }
         case UInt8(ascii: "t"): return takeWord("true") ? .bool(true) : nil
         case UInt8(ascii: "f"): return takeWord("false") ? .bool(false) : nil

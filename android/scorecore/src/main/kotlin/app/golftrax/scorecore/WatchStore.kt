@@ -36,9 +36,11 @@ class WatchStore internal constructor(
     syncDir: (File) -> Unit,
     private val compactAbove: Long,
     step: (String) -> Unit,
+    newDevice: String? = null,
 ) : Closeable {
-    constructor(dir: File, syncDir: (File) -> Unit = Journal::syncDirectory) :
-        this(dir, syncDir, 256 * 1024L, {})
+    /** [newDevice] is used, if given, when the store has no device id yet. */
+    constructor(dir: File, syncDir: (File) -> Unit = Journal::syncDirectory, newDevice: String? = null) :
+        this(dir, syncDir, 256 * 1024L, {}, newDevice)
 
     /**
      * `seed` is null only when the line that held it was damaged. The scores are
@@ -71,7 +73,7 @@ class WatchStore internal constructor(
                 // Its line was damaged: carry on as the device our own scores name.
                 ?: held.values.flatMap { it.ops }.map { it.device }.find { it.startsWith("w-") }
                     ?.also { commit(listOf(mapOf("k" to "device", "id" to it))) }
-                ?: "w-${hex(4)}".also { commit(listOf(mapOf("k" to "device", "id" to it))) }
+                ?: (newDevice ?: "w-${hex(4)}").also { commit(listOf(mapOf("k" to "device", "id" to it))) }
             compactAt = compactAbove
             // An app update may have taught us to read what an older build kept.
             newer?.let { if (parseMessage(it) is PhoneMessage) receive(it) }
@@ -165,18 +167,18 @@ class WatchStore internal constructor(
         return records.isNotEmpty()
     }
 
-    /** Record one tap: all of it or none. Returns the ops written. */
+    /** Record one tap: all of it or none. Returns the ops written. Only tests give [newId]. */
     @Synchronized
-    fun enter(round: String, hole: Int, entry: ScoreEntry, now: Long): List<ScoreOp> {
+    fun enter(round: String, hole: Int, entry: ScoreEntry, now: Long, newId: () -> String = ::randomId): List<ScoreOp> {
         val h = known(round)
         require(hole in h.seed.holeNumbers) { "no hole $hole in this round" }
-        return record(h, enterScore(h.ops, round, hole, entry, context(h, now)))
+        return record(h, enterScore(h.ops, round, hole, entry, context(h, now, newId)))
     }
 
     @Synchronized
-    fun finish(round: String, now: Long): List<ScoreOp> {
+    fun finish(round: String, now: Long, newId: () -> String = ::randomId): List<ScoreOp> {
         val h = known(round)
-        return record(h, finishRound(h.ops, round, context(h, now)))
+        return record(h, finishRound(h.ops, round, context(h, now, newId)))
     }
 
     /** Everything the watch holds, as one message for the phone. */
@@ -190,11 +192,13 @@ class WatchStore internal constructor(
     private fun known(round: String): HeldRound =
         requireNotNull(round(round)) { "the watch does not hold this round" }
 
-    private fun context(h: HeldRound, now: Long): OpContext {
+    private fun randomId(): String = hex(8)
+
+    private fun context(h: HeldRound, now: Long, newId: () -> String): OpContext {
         val used = h.ops.mapTo(HashSet()) { it.id }
         return OpContext(device, now) {
-            var id = hex(8)
-            while (!used.add(id)) id = hex(8)
+            var id = newId()
+            while (!used.add(id)) id = newId()
             id
         }
     }
