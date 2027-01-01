@@ -9,6 +9,7 @@ on:
       - package.json
       - capacitor.config.ts
       - .github/workflows/ios.yml
+      - .github/actions/ios-project/**
   workflow_dispatch:
 
 concurrency:
@@ -58,39 +59,15 @@ jobs:
     name: iPhone and Watch apps
     # Capacitor 9 needs Xcode 27, which macos-latest does not have yet.
     runs-on: xcode-27
-    timeout-minutes: 60
+    timeout-minutes: 40
     env:
       DERIVED: ${{ github.workspace }}/ios/build
     steps:
       - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
+      - uses: ./.github/actions/ios-project
         with:
-          node-version: 24
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-        env:
-          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1
-
-      - run: brew install xcodegen
-
-      - name: Build the web app
-        run: npm run build:native
-        env:
-          VITE_API_ORIGIN: ${{ vars.VITE_API_ORIGIN }}
-          VITE_AUTH0_NATIVE_CLIENT_ID: ${{ vars.VITE_AUTH0_NATIVE_CLIENT_ID }}
-
-      # Generate first: Capacitor reads the generated project.
-      - name: Generate the Xcode project
-        run: |
-          xcodegen generate --spec ios/project.yml --project ios/App
-          npx cap sync ios
-
-      - name: Create paired simulators
-        shell: bash # with pipefail
-        run: python3 ios/scripts/simulators.py | tee -a "$GITHUB_ENV"
+          api-origin: ${{ vars.VITE_API_ORIGIN }}
+          client-id: ${{ vars.VITE_AUTH0_NATIVE_CLIENT_ID }}
 
       - name: Build and test the iPhone app, with its watch app inside
         shell: bash
@@ -100,48 +77,21 @@ jobs:
             -derivedDataPath "$DERIVED" -resultBundlePath ios/build/App.xcresult \
             CODE_SIGNING_ALLOWED=NO | xcbeautify --renderer github-actions
 
-      # On the smallest watch, where touches are hardest. Raw output: it has the cell sizes.
-      - name: Touch tests on the watch
-        timeout-minutes: 20
-        shell: bash
+      - name: Pack the apps for the pictures
         run: |
-          xcodebuild test -project ios/App/App.xcodeproj -scheme GolfTraxWatch \
-            -destination "platform=watchOS Simulator,id=$WATCH_SMALL" \
-            -derivedDataPath "$DERIVED" -resultBundlePath ios/build/Watch.xcresult \
-            CODE_SIGNING_ALLOWED=NO 2>&1 | tee ios/build/watch-tests.log
-
-      # The check then shows what failed, without the full log or the result bundle.
-      - name: Summarise the touch tests
-        if: ${{ !cancelled() }}
-        run: python3 ios/scripts/annotate.py "Watch touch tests" ios/build/watch-tests.log
-
-      # Pictures to look at, not a check: a slow simulator must not hide the tests' results.
-      - name: Screenshots
-        if: ${{ !cancelled() }}
-        timeout-minutes: 15
-        shell: bash
-        run: |
-          ios/scripts/screenshots.sh "$DERIVED/Build/Products" ios/build/screenshots 2>&1 |
-            tee ios/build/screenshots.log
-
-      - name: Summarise the screenshots
-        if: ${{ failure() }}
-        run: python3 ios/scripts/annotate.py "Screenshots" ios/build/screenshots.log
+          tar -czf apps.tgz -C "$DERIVED/Build/Products" \
+            Debug-iphonesimulator/App.app Debug-watchsimulator/GolfTraxWatch.app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-simulator-apps
+          path: apps.tgz
+          retention-days: 3
 
       # Left running, they hold up the end of the job for a quarter of an hour.
       - name: Shut the simulators down
         if: ${{ always() }}
         timeout-minutes: 3
         run: xcrun simctl shutdown all || true
-
-      - name: Upload screenshots
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: ios-screenshots
-          path: ios/build/screenshots/
-          if-no-files-found: warn
-          retention-days: 14
 
       - name: Upload test results
         if: ${{ failure() }}
@@ -150,3 +100,80 @@ jobs:
           name: ios-test-results
           path: ios/build/*.xcresult
           retention-days: 7
+
+  watch-touch:
+    name: Touch tests on the watch
+    runs-on: xcode-27
+    timeout-minutes: 40
+    env:
+      DERIVED: ${{ github.workspace }}/ios/build
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/ios-project
+
+      # On the smallest watch, where touches are hardest. Raw output: it has the cell sizes.
+      - name: Touch the watch app
+        shell: bash
+        run: |
+          mkdir -p ios/build
+          xcodebuild test -project ios/App/App.xcodeproj -scheme GolfTraxWatch \
+            -destination "platform=watchOS Simulator,id=$WATCH_SMALL" \
+            -derivedDataPath "$DERIVED" -resultBundlePath ios/build/Watch.xcresult \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee ios/build/watch-tests.log
+
+      # The check then shows what failed, without the full log or the result bundle.
+      - name: Summarise
+        if: ${{ !cancelled() }}
+        run: python3 ios/scripts/annotate.py "Watch touch tests" ios/build/watch-tests.log
+
+      - name: Shut the simulators down
+        if: ${{ always() }}
+        timeout-minutes: 3
+        run: xcrun simctl shutdown all || true
+
+      - name: Upload test results
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-watch-test-results
+          path: ios/build/*.xcresult
+          retention-days: 7
+
+  # One simulator a runner: each takes minutes to start.
+  pictures:
+    name: Pictures (${{ matrix.device }})
+    needs: apps
+    runs-on: xcode-27
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        device: [phone, small, large]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ios-simulator-apps
+      - name: Take them
+        shell: bash
+        run: |
+          mkdir -p products ios/build
+          tar -xzf apps.tgz -C products
+          python3 ios/scripts/simulators.py > devices.env
+          set -a; . ./devices.env; set +a
+          ios/scripts/screenshots.sh ${{ matrix.device }} products ios/build/screenshots 2>&1 |
+            tee ios/build/screenshots.log
+      - name: Summarise
+        if: ${{ failure() }}
+        run: python3 ios/scripts/annotate.py "Pictures" ios/build/screenshots.log
+      - name: Shut the simulators down
+        if: ${{ always() }}
+        timeout-minutes: 3
+        run: xcrun simctl shutdown all || true
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: ios-screenshots-${{ matrix.device }}
+          path: ios/build/screenshots/
+          if-no-files-found: warn
+          retention-days: 14

@@ -243,7 +243,6 @@ struct ScoreCell: View {
             }
             .contentShape(Rectangle())
             .gesture(touch)
-            .disabled(!isPossible)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(EntryGrid.label(score: score, putts: putts))
             .accessibilityAddTraits(isRecorded ? [.isButton, .isSelected] : .isButton)
@@ -254,6 +253,8 @@ struct ScoreCell: View {
                     Button("Fairway missed") { tap(.set(0)) }
                 }
             }
+            // Last, so that VoiceOver's element is off too, not just the gesture.
+            .disabled(!isPossible)
     }
 
     private var fill: Color {
