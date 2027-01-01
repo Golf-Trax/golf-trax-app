@@ -222,8 +222,8 @@ concurrent edit (§11.2).
     the next round-trip. Rejected records (stale base version) tell the client to
     pull and re-apply.
   - A structurally invalid round is reported `invalid` and not stored. The
-    client keeps it, marked `owner = 'local'` and `dirty = 0`, so that sign-out
-    and full resync cannot delete the only copy.
+    client keeps it with its account, marked `refused` and `dirty = 0`; a full
+    resync leaves it, and sign-out warns before removing it (§11.5).
 - `GET /api/sync/pull?since=<serverTs>&sinceId=<id>&limit=100&syncedAt=<ms>`
   - Returns the user's rounds ordered by `(serverTs, id)` with
     `(serverTs, id) > (since, sinceId)` (including tombstones), plus the new
