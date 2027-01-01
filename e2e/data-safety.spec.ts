@@ -145,3 +145,67 @@ test('a second tab never wipes notes or scores from the first', async ({ page, c
   expect(stored.holes[1].score).toBe(8)
   expect(stored.notes).toBe('From the first tab')
 })
+
+/** Hold a write lock from another tab, so writes cannot commit, as on a slow phone. */
+const holdWrites = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        const open = indexedDB.open('golftrax')
+        open.onsuccess = () => {
+          const tx = open.result.transaction('rounds', 'readwrite')
+          tx.oncomplete = () => open.result.close()
+          const w = window as unknown as { release?: boolean }
+          const spin = () => {
+            tx.objectStore('rounds').get('none').onsuccess = () => {
+              resolve()
+              if (!w.release) spin()
+            }
+          }
+          spin()
+        }
+      }),
+  )
+const releaseWrites = (page: Page) =>
+  page.evaluate(() => {
+    const w = window as unknown as { release: boolean }
+    w.release = true
+  })
+
+test('a score cleared just before closing stays cleared', async ({ page, context }) => {
+  await seedRound(page, { id: ID, status: 'draft' })
+  await page.goto(`/round/${ID}`)
+  await expect(page.getByLabel('Score 5')).toBeVisible()
+  const other = await context.newPage()
+  await other.goto('/settings')
+
+  await holdWrites(other)
+  await button(page, 'Delete').click()
+  await page.close({ runBeforeUnload: true })
+  await releaseWrites(other)
+  await other.goto(`/round/${ID}`)
+
+  await expect.poll(async () => (await storedRound(other)).holes[0].score).toBeUndefined()
+})
+
+test('an edit lost by a closed tab never replaces a later one', async ({ page, context }) => {
+  await seedRound(page, { id: ID, status: 'draft' })
+  await page.goto(`/round/${ID}`)
+  await expect(page.getByLabel('Score 5')).toBeVisible()
+  const other = await context.newPage()
+  await other.goto(`/round/${ID}`)
+  await expect(other.getByLabel('Score 5')).toBeVisible()
+  const helper = await context.newPage()
+  await helper.goto('/settings')
+
+  await holdWrites(helper)
+  await button(page, '7').click()
+  await page.close({ runBeforeUnload: true })
+  await releaseWrites(helper)
+  await button(other, '8').click()
+  await expect.poll(async () => (await storedRound(other)).holes[0].score).toBe(8)
+  await other.reload()
+
+  await expect(other.getByLabel('Score 8')).toBeVisible()
+  expect((await storedRound(other)).holes[0].score).toBe(8)
+})

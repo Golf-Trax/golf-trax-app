@@ -92,8 +92,10 @@ export const useActiveRound = create<ActiveRoundState>((set, get) => {
       const round = get().round
       if (!round) return
       const change = { index, patch }
+      const keys = Object.keys(patch) as (keyof HoleEntry)[]
+      const before = Object.fromEntries(keys.map((k) => [k, round.holes[index]?.[k]]))
       set({ round: withPatches(round, [change]) })
-      saveHolePatch(round.id, change)
+      saveHolePatch(round.id, change, before)
     },
 
     clear: () => {

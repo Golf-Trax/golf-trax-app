@@ -30,7 +30,7 @@ export function NotesField({ roundId, initialNotes }: NotesFieldProps) {
   function handleChange(next: string) {
     edits.current += 1
     setValue(next)
-    saveNotes(roundId, next)
+    saveNotes(roundId, next, value)
   }
 
   return (

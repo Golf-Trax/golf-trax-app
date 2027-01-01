@@ -4,18 +4,30 @@
  * IndexedDB aborts unfinished transactions when a page unloads, so a refresh or
  * close right after a tap or keystroke could drop it. On `pagehide` anything
  * still outstanding is copied synchronously to localStorage, and replayed at the
- * next start by {@link recoverUnsaved}. Replaying is safe: every edit sets a
- * value, so applying it twice changes nothing.
+ * next start by {@link recoverUnsaved}.
+ *
+ * The stash can outlive the moment it describes (another tab carries on, a
+ * backup is restored), so each edit also records the value it replaced. A replay
+ * only changes a value that is still one the edits started from or passed
+ * through, and saving a value drops any older stashed edit of it.
  */
 import { db } from './db'
 import { updateHolesInRound, updateRoundNotes } from './roundsRepo'
+import type { HoleEntry } from './types'
 import type { HolePatch } from '@/domain/round'
 
 const STASH_KEY = 'golftrax.unsaved'
 
+interface HoleEdit extends HolePatch {
+  /** The patched fields as they were before this edit. */
+  before?: Partial<HoleEntry>
+}
+
 interface Edits {
-  holes?: HolePatch[]
+  holes?: HoleEdit[]
   notes?: string
+  /** Every value the notes held before reaching `notes`. */
+  notesWas?: string[]
 }
 
 /** Outstanding edits per round id, hole patches oldest first. */
@@ -39,28 +51,78 @@ async function onFailure(id: string, err: unknown, forget: () => void): Promise<
   else console.error('Failed to save the round', err)
 }
 
+const fieldsOf = (edit: HoleEdit) =>
+  (Object.keys(edit.patch) as (keyof HoleEntry)[]).map((key) => ({
+    key,
+    id: `${edit.index}.${key}`,
+  }))
+
+/**
+ * A value has just been saved, so an older stashed edit of it (left by a closed
+ * tab) is out of date. Anything with a newer edit still outstanding is kept.
+ */
+function unstash(id: string, saved: HoleEdit[], savedNotes: boolean): void {
+  if (typeof localStorage === 'undefined') return
+  const stash = readStash()
+  const entry = stash[id]
+  if (!entry) return
+  const outstanding = new Set(pendingHolePatches(id).flatMap(fieldsOf).map((f) => f.id))
+  const done = new Set(
+    saved.flatMap(fieldsOf).map((f) => f.id).filter((f) => !outstanding.has(f)),
+  )
+  entry.holes = entry.holes?.flatMap((edit) => {
+    const kept = fieldsOf(edit).filter((f) => !done.has(f.id))
+    if (kept.length === 0) return []
+    const patch = Object.fromEntries(kept.map((f) => [f.key, edit.patch[f.key]]))
+    return [{ ...edit, patch }]
+  })
+  if (savedNotes && pending.get(id)?.notes === undefined) {
+    delete entry.notes
+    delete entry.notesWas
+  }
+  if (!entry.holes?.length && entry.notes === undefined) delete stash[id]
+  writeStash(stash)
+}
+
 /**
  * Queue a hole edit and write it. Each write carries the whole backlog, so one
  * that failed is retried along with the next.
  */
-export function saveHolePatch(id: string, change: HolePatch): void {
+export function saveHolePatch(id: string, change: HolePatch, before: Partial<HoleEntry>): void {
   const edits = pending.get(id) ?? {}
-  const holes = [...(edits.holes ?? []), change]
+  const holes = [...(edits.holes ?? []), { ...change, before }]
   pending.set(id, { ...edits, holes })
   const drop = () =>
     settle(id, (e) => {
       e.holes = e.holes?.filter((p) => !holes.includes(p))
     })
-  updateHolesInRound(id, holes).then(drop, (err) => onFailure(id, err, drop))
+  updateHolesInRound(id, holes).then(
+    () => {
+      drop()
+      unstash(id, holes, false)
+    },
+    (err) => onFailure(id, err, drop),
+  )
 }
 
-export function saveNotes(id: string, notes: string): void {
-  pending.set(id, { ...pending.get(id), notes })
+export function saveNotes(id: string, notes: string, before: string): void {
+  const edits = pending.get(id)
+  const notesWas =
+    edits?.notes === undefined ? [before] : [...(edits.notesWas ?? []), edits.notes]
+  pending.set(id, { ...edits, notes, notesWas })
   const drop = () =>
     settle(id, (e) => {
-      if (e.notes === notes) delete e.notes
+      if (e.notes !== notes) return
+      delete e.notes
+      delete e.notesWas
     })
-  updateRoundNotes(id, notes).then(drop, (err) => onFailure(id, err, drop))
+  updateRoundNotes(id, notes).then(
+    () => {
+      drop()
+      unstash(id, [], true)
+    },
+    (err) => onFailure(id, err, drop),
+  )
 }
 
 function readStash(): Record<string, Edits> {
@@ -71,21 +133,66 @@ function readStash(): Record<string, Edits> {
   }
 }
 
+/** JSON drops `undefined`, which here means "cleared", so store it as null. */
+const nulls = (fields: Partial<HoleEntry> = {}): Partial<HoleEntry> =>
+  Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, v ?? null]))
+
+function writeStash(stash: Record<string, Edits>): void {
+  for (const edits of Object.values(stash)) {
+    edits.holes = edits.holes?.map((e) => ({
+      index: e.index,
+      patch: nulls(e.patch),
+      before: nulls(e.before),
+    }))
+  }
+  try {
+    if (Object.keys(stash).length === 0) localStorage.removeItem(STASH_KEY)
+    else localStorage.setItem(STASH_KEY, JSON.stringify(stash))
+  } catch (err) {
+    console.error('Failed to stash unsaved edits', err)
+  }
+}
+
 /** Synchronously copy outstanding edits somewhere that survives the unload. */
 export function stashUnsaved(): void {
   if (pending.size === 0) return
   const stash = readStash()
   for (const [id, edits] of pending) {
+    const old = stash[id]
+    const notesWas = [
+      ...(old?.notesWas ?? []),
+      ...(old?.notes === undefined ? [] : [old.notes]),
+      ...(edits.notesWas ?? []),
+    ]
     stash[id] = {
-      holes: [...(stash[id]?.holes ?? []), ...(edits.holes ?? [])],
-      notes: edits.notes ?? stash[id]?.notes,
+      holes: [...(old?.holes ?? []), ...(edits.holes ?? [])],
+      notes: edits.notes ?? old?.notes,
+      notesWas,
     }
   }
-  try {
-    localStorage.setItem(STASH_KEY, JSON.stringify(stash))
-  } catch (err) {
-    console.error('Failed to stash unsaved edits', err)
+  writeStash(stash)
+}
+
+/** The stashed hole edits that still apply to `holes`, one patch per value. */
+function replayable(holes: HoleEntry[], edits: HoleEdit[]): HolePatch[] {
+  const values = new Map<
+    string,
+    { index: number; key: keyof HoleEntry; seen: unknown[]; last: unknown }
+  >()
+  for (const edit of edits) {
+    for (const { key, id } of fieldsOf(edit)) {
+      const value = values.get(id) ?? { index: edit.index, key, seen: [], last: null }
+      value.last = edit.patch[key] ?? null
+      value.seen.push(edit.before?.[key] ?? null, value.last)
+      values.set(id, value)
+    }
   }
+  return [...values.values()]
+    .filter(({ index, key, seen, last }) => {
+      const current = holes[index]?.[key] ?? null
+      return current !== last && seen.includes(current)
+    })
+    .map(({ index, key, last }) => ({ index, patch: { [key]: last ?? undefined } }))
 }
 
 /** Write any edits the last session could not finish saving. */
@@ -93,10 +200,17 @@ export async function recoverUnsaved(): Promise<void> {
   if (typeof localStorage === 'undefined') return
   const stashed = Object.entries(readStash())
   if (stashed.length === 0) return
-  for (const [id, { holes, notes }] of stashed) {
-    if (!(await db.rounds.get(id))) continue
-    if (holes?.length) await updateHolesInRound(id, holes)
-    if (notes !== undefined) await updateRoundNotes(id, notes)
+  for (const [id, { holes, notes, notesWas }] of stashed) {
+    await db.transaction('rw', db.rounds, async () => {
+      const round = await db.rounds.get(id)
+      if (!round) return
+      const patches = replayable(round.holes, holes ?? [])
+      if (patches.length) await updateHolesInRound(id, patches)
+      const current = round.notes ?? ''
+      if (notes !== undefined && notes !== current && (notesWas ?? []).includes(current)) {
+        await updateRoundNotes(id, notes)
+      }
+    })
   }
   localStorage.removeItem(STASH_KEY)
 }
