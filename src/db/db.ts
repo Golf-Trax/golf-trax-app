@@ -2,12 +2,15 @@
  * Dexie (IndexedDB) database — the sole data store for the MVP.
  *
  * Tables:
- *  - courses: cached GolfCourseAPI course objects, keyed by API id.
- *  - rounds:  all rounds including in-progress drafts, keyed by uuid.
- *  - profile: single local profile row.
+ *  - courses:   cached GolfCourseAPI course objects, keyed by API id.
+ *  - rounds:    all rounds including in-progress drafts, keyed by uuid.
+ *  - profile:   single local profile row.
+ *  - syncState: singleton sync cursor + the account being synced.
+ *  - shares:    published share links, keyed by roundId.
+ *  - prefs:     singleton device-local UI state (the cloud-prompt cadence).
  */
 import Dexie, { type EntityTable } from 'dexie'
-import type { CachedCourse, Round, Profile, SyncState, ShareRecord } from './types'
+import type { CachedCourse, CloudPromptPrefs, Round, Profile, SyncState, ShareRecord } from './types'
 
 export class GolfTraxDB extends Dexie {
   courses!: EntityTable<CachedCourse, 'id'>
@@ -15,6 +18,7 @@ export class GolfTraxDB extends Dexie {
   profile!: EntityTable<Profile, 'id'>
   syncState!: EntityTable<SyncState, 'id'>
   shares!: EntityTable<ShareRecord, 'id'>
+  prefs!: EntityTable<CloudPromptPrefs, 'id'>
 
   constructor() {
     super('golftrax')
@@ -84,6 +88,19 @@ export class GolfTraxDB extends Dexie {
       profile: 'id',
       syncState: 'id',
       shares: 'id, createdAt',
+    })
+    // v5: add the singleton `prefs` table backing the post-save "save to the
+    // cloud?" prompt. Device-local UI state only — nothing here syncs. A new
+    // table needs no `.upgrade()`; existing rows are untouched and the absent
+    // `cloudPrompt` row reads as "never prompted". A separate version because
+    // v4 (`shares`) had already shipped.
+    this.version(5).stores({
+      courses: 'id, lastPlayedDate',
+      rounds: 'id, status, date, courseId, dirty, deletedAt',
+      profile: 'id',
+      syncState: 'id',
+      shares: 'id, createdAt',
+      prefs: 'id',
     })
   }
 }
