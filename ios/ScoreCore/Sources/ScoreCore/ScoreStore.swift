@@ -8,6 +8,11 @@ public struct HeldRound: Equatable, Sendable {
     public var ops: [ScoreOp]
     /// Finished, and the phone has shown it holds every op here. Kept only to be looked at.
     public var isOnPhone = false
+
+    /// When it was last finished, or nil.
+    var finishedAt: Int64? {
+        ops.filter { $0.field == .done }.map { $0.t }.max()
+    }
 }
 
 public enum StoreError: Error, Equatable, CustomStringConvertible {
@@ -29,7 +34,8 @@ public enum StoreError: Error, Equatable, CustomStringConvertible {
 struct StoreRecord {
     enum Active {
         case unchanged
-        case set(String, sentAt: Double)
+        /// nil when the phone says no round is being played.
+        case set(String?, sentAt: Double)
     }
 
     var device: String?
@@ -58,7 +64,7 @@ struct StoreRecord {
         if !notOnPhone.isEmpty { members["notOnPhone"] = .array(notOnPhone.map { JSON.string($0) }) }
         if let phone { members["phone"] = .string(phone) }
         if case .set(let id, let sentAt) = active {
-            members["active"] = .string(id)
+            members["active"] = id.map { JSON.string($0) } ?? .null
             members["activeAt"] = JSON(number: sentAt)
         }
         return .object(members)
@@ -79,8 +85,8 @@ struct StoreRecord {
         onPhone = (json["onPhone"]?.arrayValue ?? []).compactMap { $0.stringValue }
         notOnPhone = (json["notOnPhone"]?.arrayValue ?? []).compactMap { $0.stringValue }
         phone = json["phone"]?.stringValue
-        if let id = json["active"]?.stringValue {
-            active = .set(id, sentAt: json["activeAt"]?.numberValue ?? 0)
+        if let sentAt = json["activeAt"]?.numberValue {
+            active = .set(json["active"]?.stringValue, sentAt: sentAt)
         }
     }
 }
@@ -97,15 +103,15 @@ struct StoreState {
         rounds.firstIndex { sameText($0.id, id) }
     }
 
-    /// The round to show: the last one the phone said is being played, finished or not,
-    /// so a finished card stays up until another round is started; else the newest.
-    var current: HeldRound? {
-        if let active, let position = index(of: active), rounds[position].seed != nil {
-            return rounds[position]
+    /// The round to show: the one the player picked, else the one the phone says is being
+    /// played. With none, the last one finished stays up until another starts.
+    func current(picked: String?) -> HeldRound? {
+        for id in [picked, active] {
+            if let id, let index = index(of: id), rounds[index].seed != nil { return rounds[index] }
         }
-        return rounds.filter { $0.seed != nil }.max {
-            textPrecedes($0.seed?.date ?? "", $1.seed?.date ?? "")
-        }
+        guard active == nil else { return nil }
+        return rounds.filter { $0.seed != nil && isDone($0.ops) }
+            .max { ($0.finishedAt ?? 0) < ($1.finishedAt ?? 0) }
     }
 
     mutating func apply(_ record: StoreRecord) {
@@ -156,6 +162,7 @@ public final class ScoreStore {
     private let newId: () -> String
     private var state: StoreState
     private var gapAnswer = GapAnswer()
+    private var picked: String?
     private var compactAbove = ScoreStore.smallestCompaction
     private static let smallestCompaction = 131_072
 
@@ -198,7 +205,7 @@ public final class ScoreStore {
 
     public var rounds: [HeldRound] { state.rounds }
 
-    /// The last round the phone said is being played.
+    /// The round the phone says is being played, if any.
     public var active: String? { state.active }
 
     public func round(_ id: String) -> HeldRound? {
@@ -211,7 +218,18 @@ public final class ScoreStore {
     }
 
     /// The round to show, or nil when there is none.
-    public var current: HeldRound? { state.current }
+    public var current: HeldRound? { state.current(picked: picked) }
+
+    /// Rounds without a finish. Scores are never dropped for being old, so the player must
+    /// be able to reach these.
+    public var unfinished: [HeldRound] {
+        state.rounds.filter { $0.seed != nil && !isDone($0.ops) }
+    }
+
+    /// Show a round over the phone's choice, until the phone makes another or the app restarts.
+    public func pick(_ id: String) {
+        picked = id
+    }
 
     /// Everything held, as the one message the phone needs.
     public func publish(now: Int64) -> String {
@@ -256,19 +274,21 @@ public final class ScoreStore {
         }
     }
 
-    /// Whether a message may say which round is being played. A large one travels as a
-    /// file and can arrive after a newer small one, and then may not.
-    private func isCurrent(_ message: PhoneMessage, active: String) -> Bool {
+    /// The round being played once `message` is taken in. A large message travels as a
+    /// file and can arrive after a newer small one; then it has no say, and neither does
+    /// its having none. Much further behind, it is from a clock that was put right.
+    private func activeRound(after message: PhoneMessage) -> String? {
         // New to this watch, so the player has just started it, whatever the clocks say.
-        if round(active) == nil { return true }
-        return message.sentAt >= state.activeAt
-            || message.sentAt < state.activeAt - ScoreStore.clockCorrection
+        if let id = message.active, state.index(of: id) == nil { return id }
+        let isLate = message.sentAt < state.activeAt
+            && message.sentAt >= state.activeAt - ScoreStore.clockCorrection
+        return isLate ? state.active : message.active
     }
 
     /// A round the phone had and now leaves out. It lists finished rounds for a week, so
     /// until then silence means it lost the round, as one restored from a backup does.
     private func isPastListing(_ held: HeldRound, sentAt: Double) -> Bool {
-        guard let done = held.ops.filter({ $0.field == .done }).map({ $0.t }).max() else { return false }
+        guard let done = held.finishedAt else { return false }
         return sentAt - Double(done) > ScoreStore.phoneListsFinished
     }
 
@@ -281,8 +301,8 @@ public final class ScoreStore {
                 record.rounds.append(incoming)
             }
         }
-        // "None active" changes nothing: the last round stays up until there is another.
-        if let active = message.active, active != state.active, isCurrent(message, active: active) {
+        let active = activeRound(after: message)
+        if state.phone == nil || active != state.active {
             record.active = .set(active, sentAt: message.sentAt)
         }
         let isSamePhone = state.phone.map { sameText($0, message.device) } ?? false
@@ -297,7 +317,7 @@ public final class ScoreStore {
             let wasOnPhone = before?.isOnPhone ?? false
             let isOnPhone = watchMayDrop(round: held.id, held: held.ops, phone: message)
                 || (!isListed && isSamePhone && wasOnPhone && isPastListing(held, sentAt: message.sentAt))
-            let isAnotherActive = message.active.map { !sameText($0, held.id) } ?? false
+            let isAnotherActive = active.map { !sameText($0, held.id) } ?? false
             if isGone || (isOnPhone && (before == nil || isAnotherActive)) {
                 record.rounds.removeAll { sameText($0.seed.id, held.id) }
                 record.ops.removeAll { sameText($0.round, held.id) }
@@ -309,7 +329,9 @@ public final class ScoreStore {
             }
         }
         if record.isEmpty { return false }
+        let isNewChoice = active != state.active
         try commit(record)
+        if isNewChoice { picked = nil }
         return true
     }
 
@@ -355,8 +377,8 @@ public final class ScoreStore {
         var header = StoreRecord()
         header.device = device
         header.phone = state.phone
-        if let active = state.active {
-            header.active = .set(active, sentAt: state.activeAt)
+        if state.activeAt.isFinite {
+            header.active = .set(state.active, sentAt: state.activeAt)
         }
         var payloads = [header.json.text]
         for held in state.rounds {

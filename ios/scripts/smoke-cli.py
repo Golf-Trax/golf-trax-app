@@ -97,6 +97,20 @@ with tempfile.TemporaryDirectory() as root:
     expect(watch.ask(cmd="receive", message=message({}, sent_at=later + 2, gone=["r2"])), OK)
     expect(rounds_of(watch), {})
 
+    # A late message has no say in which round is being played, so it can't drop a card.
+    expect(watch.ask(cmd="receive", message=message({"r3": [], "r4": []}, active="r3", sent_at=later + 10)), OK)
+    expect(watch.ask(cmd="finish", round="r3", now=later), OK)
+    both = {"r3": rounds_of(watch)["r3"], "r4": []}
+    expect(watch.ask(cmd="receive", message=message(both, active="r4", sent_at=later + 9)), OK)
+    expect(watch.ask(cmd="card", round="r3")["done"], True)
+    # "None" counts when it is in time, and sets the time to compare with.
+    expect(watch.ask(cmd="receive", message=message(both, sent_at=later + 12)), OK)
+    expect(watch.ask(cmd="receive", message=message(both, active="r4", sent_at=later + 11)), OK)
+    expect(watch.ask(cmd="card", round="r3")["done"], True)
+    expect(watch.ask(cmd="receive", message=message(both, active="r4", sent_at=later + 12)), OK)
+    expect(watch.ask(cmd="card", round="r3")["ok"], False)
+    expect(rounds_of(watch), {"r4": []})
+
     second = subprocess.run([BINARY, "--dir", str(store)], stdin=subprocess.DEVNULL, capture_output=True)
     expect(second.returncode, 1)
     watch.kill()

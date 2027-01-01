@@ -44,9 +44,9 @@ struct RootView: View {
 
     @ViewBuilder private var screen: some View {
         if let problem = model.storeProblem {
-            MessageView(symbol: "lock", title: "Locked", text: problem)
+            MessageView(symbol: "lock", title: "Locked", text: problem) {}
         } else if let finished = model.finished {
-            FinishedView(finished: finished)
+            FinishedView(model: model, finished: finished)
         } else if let open = model.open {
             if let number = open.hole, let hole = open.seed.hole(number) {
                 HoleView(model: model, open: open, hole: hole)
@@ -55,7 +55,9 @@ struct RootView: View {
                 ReviewView(model: model, open: open)
             }
         } else {
-            MessageView(symbol: "figure.golf", title: "GolfTrax", text: "Start a round on your phone. It appears here.")
+            MessageView(symbol: "figure.golf", title: "GolfTrax", text: "Start a round on your phone. It appears here.") {
+                UnfinishedRounds(model: model)
+            }
         }
     }
 }
@@ -78,10 +80,11 @@ struct DimmedView: View {
     }
 }
 
-struct MessageView: View {
+struct MessageView<Actions: View>: View {
     let symbol: String
     let title: String
     let text: String
+    @ViewBuilder let actions: Actions
 
     var body: some View {
         ScrollView {
@@ -93,6 +96,7 @@ struct MessageView: View {
                 Text(text)
                     .font(.body)
                     .multilineTextAlignment(.center)
+                actions
             }
             .frame(maxWidth: .infinity)
             .padding(.top, 8)

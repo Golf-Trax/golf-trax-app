@@ -355,19 +355,67 @@ final class StoreTests: TemporaryDirectoryTestCase {
         XCTAssertNil(store.current)
         let old = LinkRound(seed: sampleSeed("old", date: "2026-12-31T09:00:00.000Z"), ops: [])
         let new = LinkRound(seed: sampleSeed("new"), ops: [])
-        try store.receive(phoneMessage([new, old], active: nil, sentAt: 1))
+        let both = [new, old]
+        // None is being played: nothing is shown until the player picks one.
+        try store.receive(phoneMessage(both, active: nil, sentAt: 1))
+        XCTAssertNil(store.current)
+        XCTAssertEqual(store.unfinished.map { $0.id }, ["new", "old"])
+        store.pick("new")
         XCTAssertEqual(store.current?.id, "new")
-        try store.receive(phoneMessage([new, old], active: "old", sentAt: 3))
+        try store.receive(phoneMessage(both, active: nil, sentAt: 2))
+        XCTAssertEqual(store.current?.id, "new", "the phone made no other choice")
+        try store.receive(phoneMessage(both, active: "old", sentAt: 3))
         XCTAssertEqual(store.current?.id, "old")
-        // Finished, and another round is open but not being played: the card stays up.
+        // Finished, and the phone has no other going: the card stays up, after a restart too.
         try store.finish(round: "old", now: 1)
-        try store.receive(phoneMessage([new, old], active: nil, sentAt: 4))
+        try store.receive(phoneMessage(both, active: nil, sentAt: 4))
+        XCTAssertNil(store.active)
         XCTAssertEqual(store.current?.id, "old")
-        // An older message that arrives late doesn't change the active round.
-        XCTAssertFalse(try store.receive(phoneMessage([new, old], active: "new", sentAt: 2)))
-        XCTAssertEqual(store.current?.id, "old")
-        try store.receive(phoneMessage([new, old], active: "new", sentAt: 5))
+        XCTAssertEqual(store.unfinished.map { $0.id }, ["new"])
+        XCTAssertEqual(try ScoreStore(directory: folder("store")).current?.id, "old")
+        try store.receive(phoneMessage(both, active: "new", sentAt: 5))
         XCTAssertEqual(store.current?.id, "new")
+    }
+
+    /// An unfinished round leaves the screen when the phone has none going, not the watch.
+    func testNoActiveRoundClearsTheScreenOnly() throws {
+        let store = try started()
+        try store.enter(round: round, hole: 1, entry: ScoreEntry(score: .set(5)), now: 1)
+        XCTAssertTrue(try store.receive(phoneMessage([], active: nil, sentAt: 2)))
+        XCTAssertNil(store.active)
+        XCTAssertNil(store.current)
+        try store.compact()
+        let reopened = try ScoreStore(directory: folder("store"))
+        XCTAssertNil(reopened.active)
+        reopened.pick(round)
+        XCTAssertEqual(reopened.current?.id, round)
+        XCTAssertEqual(reopened.card(round)?.hole(1)?.score, 5)
+    }
+
+    /// A message that arrives late has no say in which round is being played, so it
+    /// can't take a finished card off the screen either.
+    func testALateMessageDropsNothing() throws {
+        let other = LinkRound(seed: sampleSeed("other"), ops: [])
+        let store = try ScoreStore(directory: folder("store"))
+        try store.receive(phoneMessage([LinkRound(seed: sampleSeed(), ops: []), other], active: round, sentAt: 10))
+        try store.finish(round: round, now: 2)
+        let finished = LinkRound(seed: sampleSeed(), ops: try XCTUnwrap(store.round(round)?.ops))
+        try store.receive(phoneMessage([finished, other], active: "other", sentAt: 9))
+        XCTAssertEqual(store.active, round)
+        XCTAssertEqual(store.current?.id, round)
+        // Nor can its having none.
+        XCTAssertFalse(try store.receive(phoneMessage([finished, other], active: nil, sentAt: 9)))
+        XCTAssertEqual(store.active, round)
+
+        // None, said in time, counts; and then that time is the one to compare with.
+        try store.receive(phoneMessage([finished, other], active: nil, sentAt: 12))
+        XCTAssertNil(store.active)
+        let reopened = try ScoreStore(directory: folder("store"))
+        XCTAssertFalse(try reopened.receive(phoneMessage([finished, other], active: "other", sentAt: 11)))
+        XCTAssertEqual(reopened.current?.id, round)
+        try reopened.receive(phoneMessage([finished, other], active: "other", sentAt: 12))
+        XCTAssertNil(reopened.round(round))
+        XCTAssertEqual(reopened.current?.id, "other")
     }
 
     /// 18 touches and one to finish, against a target of 25 and 69 today.

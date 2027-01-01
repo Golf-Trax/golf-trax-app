@@ -117,6 +117,10 @@ a phone that lost it. Unknown `v` → ignore the whole message and keep it.
 - A message may change the active round if the watch did not hold that round before, or
   if its `sentAt` is not earlier than that of the message which set the current one. A
   `sentAt` more than 1 hour earlier is a corrected clock and is accepted too.
+  `active: null` follows the same rule, and when accepted clears the active round: the
+  watch then shows the last finished card or the waiting screen, with its unfinished
+  rounds listed so the player can reopen one. A finished round is dropped only when the
+  accepted active round is a different one.
 - A side that receives a message listing a round without some of the ops it holds
   publishes again, once for each such gap.
 - Receiving a round the phone has never heard of creates it from the seed.

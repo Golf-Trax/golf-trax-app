@@ -156,6 +156,7 @@ struct ReviewView: View {
 }
 
 struct FinishedView: View {
+    @ObservedObject var model: WatchModel
     let finished: WatchModel.FinishedRound
 
     var body: some View {
@@ -172,10 +173,30 @@ struct FinishedView: View {
                     systemImage: finished.isOnPhone ? "iphone" : "applewatch"
                 )
                 .font(.footnote)
+                UnfinishedRounds(model: model)
             }
             .frame(maxWidth: .infinity)
         }
         .navigationTitle("Finished")
+    }
+}
+
+/// Buttons back to rounds that have no finish. Shown only when no round is open.
+struct UnfinishedRounds: View {
+    @ObservedObject var model: WatchModel
+
+    var body: some View {
+        ForEach(model.unfinished, id: \.seed.id) { round in
+            Button { model.pick(round) } label: {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(round.seed.courseName).lineLimit(1)
+                    Text("\(round.progress.scored) holes scored")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
     }
 }
 

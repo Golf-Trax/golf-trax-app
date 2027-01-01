@@ -51,6 +51,8 @@ final class WatchModel: ObservableObject {
 
     @Published private(set) var open: OpenRound?
     @Published private(set) var finished: FinishedRound?
+    /// Rounds the player can go back to when none is open.
+    @Published private(set) var unfinished: [OpenRound] = []
     @Published private(set) var confirmation: Confirmation?
     /// Why the last touch was not saved, until dismissed.
     @Published var problem: String?
@@ -139,11 +141,15 @@ final class WatchModel: ObservableObject {
 
     private func refresh() {
         guard let store else { return }
+        unfinished = store.unfinished.compactMap { held in
+            held.seed.map { OpenRound(seed: $0, card: Card(seed: $0, ops: held.ops), hole: nil) }
+        }
 
         guard let held = store.current, let seed = held.seed else {
             open = nil
             finished = nil
             sheet = nil
+            confirmation = nil
             return
         }
         let card = Card(seed: seed, ops: held.ops)
@@ -170,6 +176,12 @@ final class WatchModel: ObservableObject {
             open = OpenRound(seed: seed, card: card,
                              hole: RoundProgress.openingHole(seed: seed, ops: held.ops))
         }
+    }
+
+    /// Go back to a round the phone isn't playing.
+    func pick(_ round: OpenRound) {
+        store?.pick(round.seed.id)
+        refresh()
     }
 
     func show(hole: Int) {
