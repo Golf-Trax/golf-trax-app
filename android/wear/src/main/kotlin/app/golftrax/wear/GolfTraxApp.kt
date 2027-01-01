@@ -91,7 +91,7 @@ private fun Panel(ui: UiState, model: RoundViewModel) {
         ui.screen == Screen.HOLES -> HolesScreen(card, ui.hole, model)
         ui.screen == Screen.CONFLICT -> ConflictScreen(card.hole(ui.hole), model)
         ui.screen == Screen.CONFIRM_FINISH -> ConfirmFinishScreen(card, model)
-        else -> FinishedScreen(card, ui.held, model)
+        else -> FinishedScreen(card, ui.unfinished, model)
     }
 }
 

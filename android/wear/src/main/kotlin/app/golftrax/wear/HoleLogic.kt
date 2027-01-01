@@ -32,6 +32,9 @@ data class Card(
     val done: Boolean,
     /** The hole with the newest entry, from either device. */
     val lastEntered: Int?,
+    /** Finished, and the phone has all of it. */
+    val onPhone: Boolean = false,
+    val finishedAt: Long? = null,
 ) {
     val missing: List<Int> get() = holes.filter { it.score == null }.map { it.number }
     val toPar: Int get() = holes.sumOf { h -> h.score?.let { it - h.par } ?: 0 }
@@ -58,6 +61,8 @@ fun cardOf(round: HeldRound): Card {
         },
         done = isDone(round.ops),
         lastEntered = round.ops.filter { it.field != ScoreField.DONE }.maxByOrNull { it.t }?.hole,
+        onPhone = round.onPhone,
+        finishedAt = round.ops.filter { it.field == ScoreField.DONE }.maxOfOrNull { it.t },
     )
 }
 

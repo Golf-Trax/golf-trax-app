@@ -13,7 +13,6 @@ import app.golftrax.scorecore.enterScore
 import app.golftrax.scorecore.finishRound
 import app.golftrax.scorecore.mergeOps
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -155,14 +154,17 @@ class HoleLogicTest {
     }
 
     @Test
-    fun theResultStaysOnScreenAfterThePhoneTakesTheRound() {
-        val ops = finishRound(emptyList(), "r1", ctx("w-00000001", 1))
-        val finished = reduce(reduce(UiState(), now(emptyList())), now(ops))
-        val taken = reduce(finished, Snapshot(null, emptyList()))
-        assertEquals(Screen.FINISHED, taken.screen)
-        assertFalse(taken.held)
-        // A deleted unfinished round, by contrast, is gone.
-        assertEquals(Screen.WAITING, reduce(reduce(UiState(), now(emptyList())), Snapshot(null, emptyList())).screen)
+    fun theResultStaysUntilAnotherRoundIsActiveOrItIsDeleted() {
+        val ops = finishRound(emptyList(), "r1", ctx("p-00000001", 1))
+        val playing = reduce(UiState(), now(emptyList()))
+        // The phone finishes the round and has none active.
+        val finished = reduce(playing, now(ops, active = null))
+        assertEquals(Screen.FINISHED, finished.screen)
+        assertEquals("after a restart", Screen.FINISHED, reduce(UiState(), now(ops, active = null)).screen)
+        val other = card(emptyList()).copy(id = "r2")
+        val started = reduce(finished, Snapshot("r2", listOf(card(ops), other)))
+        assertEquals("r2" to Screen.HOLE, started.card?.id to started.screen)
+        assertEquals(Screen.WAITING, reduce(finished, Snapshot(null, emptyList())).screen)
     }
 
     @Test

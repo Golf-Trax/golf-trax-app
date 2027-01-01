@@ -6,7 +6,12 @@ import java.io.IOException
 import java.security.SecureRandom
 
 /** A round the watch holds, as the screen needs it. */
-data class HeldRound(val seed: RoundSeed, val ops: List<ScoreOp>)
+data class HeldRound(
+    val seed: RoundSeed,
+    val ops: List<ScoreOp>,
+    /** Finished, and the phone has shown it holds every op here. Kept only to be looked at. */
+    val onPhone: Boolean = false,
+)
 
 /** The last phone message, beyond the rounds merged from it. */
 data class PhoneFacts(val device: String, val sentAt: Double, val active: String?)
@@ -29,7 +34,7 @@ class WatchStore internal constructor(
      * `seed` is null only when the line that held it was damaged. The scores are
      * kept, and join the round again when the phone next sends its seed.
      */
-    private class Held(val seed: RoundSeed?, val ops: List<ScoreOp>)
+    private class Held(val seed: RoundSeed?, val ops: List<ScoreOp>, val onPhone: Boolean = false)
 
     private val random = SecureRandom()
     private val journal = Journal(dir, syncDir, step)
@@ -66,15 +71,18 @@ class WatchStore internal constructor(
     }
 
     val rounds: List<HeldRound>
-        @Synchronized get() = held.values.mapNotNull { h -> h.seed?.let { HeldRound(it, h.ops) } }
+        @Synchronized get() = held.values.mapNotNull { h -> h.seed?.let { HeldRound(it, h.ops, h.onPhone) } }
 
     val phone: PhoneFacts?
         @Synchronized get() = phoneFacts
 
     @Synchronized
-    fun round(id: String): HeldRound? = held[id]?.let { h -> h.seed?.let { HeldRound(it, h.ops) } }
+    fun round(id: String): HeldRound? = held[id]?.let { h -> h.seed?.let { HeldRound(it, h.ops, h.onPhone) } }
 
-    /** Take in a phone message. Returns whether anything changed. */
+    /**
+     * Take in a phone message. Returns whether anything changed. A finished round
+     * the phone has in full stays, to be looked at, until another is active.
+     */
     @Synchronized
     fun receive(text: String): Boolean {
         val message = parseMessage(text)
@@ -94,14 +102,23 @@ class WatchStore internal constructor(
                 mine?.ops.orEmpty(),
                 theirs.flatMap { it.ops }.filter { seed == null || fits(it, seed) },
             )
-            if (watchMayDrop(id, merged, message)) {
-                if (mine != null) records += mapOf("k" to "drop", "round" to id)
+            val mayDrop = watchMayDrop(id, merged, message)
+            if (mine == null && mayDrop) continue
+            val fresh = merged.drop(mine?.ops?.size ?: 0)
+            // The phone stops listing old rounds; that takes back nothing it showed before.
+            val silent = theirs.isEmpty() && message.device == phoneFacts?.device
+            val onPhone = mayDrop || (silent && mine?.onPhone == true)
+            val another = message.active != null && message.active != id
+            if (id in message.gone || (onPhone && another)) {
+                records += mapOf("k" to "drop", "round" to id)
                 continue
             }
             if (seed == null) continue
             if (mine?.seed == null) records += mapOf("k" to "round", "seed" to seed.toJson())
-            val fresh = merged.drop(mine?.ops?.size ?: 0)
             if (fresh.isNotEmpty()) records += opsRecord(id, fresh)
+            if (onPhone != (mine?.onPhone == true && fresh.isEmpty())) {
+                records += mapOf("k" to "onPhone", "round" to id, "is" to onPhone)
+            }
         }
         val facts = PhoneFacts(message.device, message.sentAt, message.active)
         // `sentAt` alone is not worth a write to flash.
@@ -194,6 +211,11 @@ class WatchStore internal constructor(
                 val ops = (r["ops"] as? List<*>).orEmpty().mapNotNull { parseOp(it, id, numbers) }
                 held[id] = Held(h?.seed, mergeOps(h?.ops.orEmpty(), ops))
             }
+            // Any later op for the round takes this back: see "ops".
+            "onPhone" -> {
+                val id = r["round"] as? String ?: return
+                held[id] = Held(held[id]?.seed, held[id]?.ops ?: return, r["is"] == true)
+            }
             "drop" -> held.remove(r["round"])
             "phone" -> phoneFacts = PhoneFacts(
                 r["device"] as? String ?: return,
@@ -223,6 +245,7 @@ class WatchStore internal constructor(
                 tap += op
             }
             if (tap.isNotEmpty()) lines += listOf(opsRecord(id, tap))
+            if (h.onPhone) lines += listOf(mapOf("k" to "onPhone", "round" to id, "is" to true))
         }
         phoneFacts?.let {
             lines += listOf(mapOf("k" to "phone", "device" to it.device, "sentAt" to it.sentAt, "active" to it.active))

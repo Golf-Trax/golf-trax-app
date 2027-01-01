@@ -230,14 +230,14 @@ class WatchStoreTest {
     fun letsGoOfARoundOnlyWhenThePhoneHasItAllOrDeletedIt() = open().use { s ->
         s.receive(phone(LinkRound(seed("r1"), emptyList()), LinkRound(seed("r2"), emptyList())))
         s.enter("r1", 1, tap(4, 2), 1)
-        val early = heardBy(s)
+        val early = s.rounds.map { LinkRound(it.seed, it.ops) }.toTypedArray()
         s.finish("r1", 2)
-        s.receive(early)
+        s.receive(phone(*early, active = "r2"))
         assertNotNull(s.round("r1"), "the phone lacks the finish")
-        s.receive(phone())
+        s.receive(phone(active = "r2"))
         assertNotNull(s.round("r1"), "the phone does not mention it")
         s.enter("r1", 2, tap(5, 2), 3)
-        s.receive(heardBy(s))
+        s.receive(phone(*s.rounds.map { LinkRound(it.seed, it.ops) }.toTypedArray(), active = "r2"))
         assertNull(s.round("r1"))
         s.receive(heardBy(s))
         assertNotNull(s.round("r2"), "unfinished rounds stay")
@@ -246,12 +246,49 @@ class WatchStoreTest {
     }
 
     @Test
-    fun aFinishedRoundThePhoneStillPublishesIsNotTakenUpAgain() = open().use { s ->
+    fun aFinishedRoundStaysToBeSeenUntilAnotherIsActive() {
+        fun full(s: WatchStore, active: String?) = phone(*s.rounds.map { LinkRound(it.seed, it.ops) }.toTypedArray(), active = active)
+        open(compactAbove = 1).use { s ->
+            s.receive(phone(LinkRound(seed("r1"), emptyList())))
+            s.enter("r1", 1, tap(4, 2), 1)
+            // The phone finishes it: the watch hears `done` and sees that the phone has it all.
+            val done = ScoreOp("00000000000000dd", "r1", 0, ScoreField.DONE, 1, 9, "p-00000001", emptyList())
+            s.receive(phone(LinkRound(seed("r1"), ops(s) + done), active = null))
+            assertTrue(isDone(ops(s)))
+            assertEquals(true, s.round("r1")?.onPhone)
+        }
+        open().use { s ->
+            assertEquals(true, s.round("r1")?.onPhone, "after a restart")
+            assertFalse(s.receive(full(s, null)), "a repeat writes nothing")
+            // A late correction is news to the phone, so the round may not go yet.
+            s.enter("r1", 1, tap(5, 2), 20)
+            assertEquals(false, s.round("r1")?.onPhone)
+            s.receive(phone(LinkRound(seed("r2"), emptyList())))
+            assertNotNull(s.round("r1"))
+            s.receive(full(s, null))
+            assertEquals(true, s.round("r1")?.onPhone)
+            // Days later the phone no longer lists it, and starts another.
+            s.receive(phone(active = null))
+            assertNotNull(s.round("r1"))
+            s.receive(phone(LinkRound(seed("r3"), emptyList())))
+            assertNull(s.round("r1"))
+        }
+    }
+
+    @Test
+    fun aNewPhoneHasToShowItHasTheRoundToo() = open().use { s ->
         s.receive(phone(LinkRound(seed("r1"), emptyList())))
-        s.finish("r1", 2)
-        val complete = heardBy(s)
-        s.receive(complete)
-        s.receive(complete)
+        s.finish("r1", 1)
+        s.receive(heardBy(s))
+        assertEquals(true, s.round("r1")?.onPhone)
+        s.receive("""{"v":1,"kind":"phone","device":"p-00000002","active":"r5","rounds":[]}""")
+        assertEquals(false, s.round("r1")?.onPhone)
+    }
+
+    @Test
+    fun aFinishedRoundTheWatchNeverHeldIsNotTakenUp() = open().use { s ->
+        val done = ScoreOp("00000000000000dd", "r1", 0, ScoreField.DONE, 1, 9, "p-00000001", emptyList())
+        s.receive(phone(LinkRound(seed("r1"), listOf(done)), active = null))
         assertNull(s.round("r1"))
     }
 

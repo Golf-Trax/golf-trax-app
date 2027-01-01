@@ -49,6 +49,9 @@ data class ScoreConflict(
 
 class OpContext(val device: String, val now: Long, val newId: () -> String)
 
+/** 2100-01-01. Bounds `t` so one corrupt op can't leave no valid time after it. */
+const val MAX_T = 4_102_444_800_000L
+
 private val ID = Regex("[0-9a-f]{16}|base-[0-9]{1,2}-(?:score|putts|fairway)")
 private val DEVICE = Regex("[pw]-[0-9a-f]{8}|base")
 
@@ -61,7 +64,7 @@ fun parseOp(v: Any?, roundId: String, holeNumbers: Collection<Int>): ScoreOp? {
     val device = v["device"] as? String ?: return null
     if (!DEVICE.matches(device)) return null
     val t = safeInteger(v["t"]) ?: return null
-    if (t < 0) return null
+    if (t !in 0..MAX_T) return null
     val field = ScoreField.of(v["field"]) ?: return null
     val hole = safeInteger(v["hole"]) ?: return null
     if (if (field == ScoreField.DONE) hole != 0L else holeNumbers.none { it.toLong() == hole }) return null
@@ -132,7 +135,8 @@ fun conflictsIn(ops: List<ScoreOp>): List<ScoreConflict> {
     return out
 }
 
-private fun nextTime(ops: List<ScoreOp>, now: Long): Long = ops.fold(now) { t, o -> maxOf(t, o.t + 1) }
+private fun nextTime(ops: List<ScoreOp>, now: Long): Long =
+    minOf(MAX_T, ops.fold(maxOf(0, now)) { t, o -> maxOf(t, o.t + 1) })
 
 /**
  * Ops for one tap. A field already showing that value, undisputed, writes

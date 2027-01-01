@@ -11,6 +11,13 @@ function spoken(field: ScoreConflict['field'], value: number | null): string {
 
 const who = (device: string) => (device.startsWith('w-') ? 'Watch' : 'Phone')
 
+/** "Watch said 5, phone said 4" — the watch first, whichever the card shows. */
+function whoSaidWhat(c: ScoreConflict): string {
+  const said = c.values.map((v, i) => `${who(c.devices[i])} said ${spoken(c.field, v)}`)
+  const [first, ...rest] = said.sort((a, b) => Number(b.startsWith('Watch')) - Number(a.startsWith('Watch')))
+  return [first, ...rest.map((s) => s[0].toLowerCase() + s.slice(1))].join(', ')
+}
+
 /**
  * Phone and watch recorded different things for the same hole while apart. Both
  * are kept; the card shows the later one until the player picks.
@@ -25,7 +32,7 @@ export function ConflictNotice({ roundId, conflicts }: { roundId: string; confli
       {conflicts.map((c) => (
         <div key={`${c.hole}-${c.field}`}>
           <p className="text-sm font-semibold text-amber-900">
-            Hole {c.hole}: which {FIELD[c.field]} is right?
+            Hole {c.hole} {FIELD[c.field]}: {whoSaidWhat(c)}
           </p>
           <div className="mt-2 flex flex-wrap gap-2">
             {c.values.map((v, i) => (
@@ -39,7 +46,7 @@ export function ConflictNotice({ roundId, conflicts }: { roundId: string; confli
                 }
                 className="h-11 flex-1 rounded-lg border border-amber-400 bg-white px-3 font-semibold text-slate-900 active:bg-amber-100"
               >
-                {who(c.devices[i])}: {spoken(c.field, v)}
+                Use {who(c.devices[i]).toLowerCase()}: {spoken(c.field, v)}
               </button>
             ))}
           </div>

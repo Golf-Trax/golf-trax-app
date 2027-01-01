@@ -28,6 +28,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.wear.compose.foundation.lazy.ScalingLazyListScope
 import androidx.wear.compose.material3.FilledTonalButton
 import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.TextButton
@@ -41,9 +42,13 @@ fun WaitingScreen(unfinished: List<Card>, model: RoundViewModel) {
         item { Heading("No round yet") }
         item { Note("Start a round in GolfTrax on your phone. It appears here by itself.") }
         // Scores are never dropped for being old, so an old round must stay reachable.
-        for (card in unfinished) {
-            item { OtherButton(card.course, "${card.holes.size - card.missing.size} holes scored") { model.pick(card.id) } }
-        }
+        unfinishedRounds(unfinished, model)
+    }
+}
+
+private fun ScalingLazyListScope.unfinishedRounds(rounds: List<Card>, model: RoundViewModel) {
+    for (card in rounds) {
+        item { OtherButton(card.course, "${card.holes.size - card.missing.size} holes scored") { model.pick(card.id) } }
     }
 }
 
@@ -229,11 +234,12 @@ fun ConfirmFinishScreen(card: Card, model: RoundViewModel) {
 }
 
 @Composable
-fun FinishedScreen(card: Card, held: Boolean, model: RoundViewModel) {
+fun FinishedScreen(card: Card, unfinished: List<Card>, model: RoundViewModel) {
     ListScreen {
         item { Heading("Round finished") }
         item { Text("${card.total} (${toParText(card.toPar)})", fontSize = fitted(30, 40.dp)) }
-        item { Note(if (held) "Saved on this watch. It goes to your phone when the two connect." else "Saved on your phone.") }
-        if (held) item { OtherButton("Fix a score") { model.go(Screen.HOLES) } }
+        item { Note(if (card.onPhone) "Saved on your phone." else "Saved on this watch. It goes to your phone when the two connect.") }
+        item { OtherButton("Fix a score") { model.go(Screen.HOLES) } }
+        unfinishedRounds(unfinished, model)
     }
 }

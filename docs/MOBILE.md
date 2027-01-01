@@ -134,7 +134,9 @@ deletes it only after JavaScript reports it stored.
 
 Phone, per hole: a grid, rows = score, columns = putts 1/2/3, doubled into
 "Fairway hit" and "Fairway missed" on par 4s and 5s. One tap records all three and
-moves on. "More" swaps the grid to unusual values (two taps). An Undo sits where
+moves on. "Lower score" and "Higher score"
+shift the rows, and "0 or 4+ putts" swaps the columns, so an unusual hole is two taps
+and nothing but a score above par+8 needs the keypad. An Undo sits where
 the thumb is. Nothing is ever assumed: a cell says exactly what it records.
 Browser default stays the numpad, with a switch; the store apps default to one-tap.
 
@@ -153,7 +155,14 @@ finish = 69.
   bridge calls. Stored truth is IndexedDB `golftrax` (`rounds`, `scoreOps`).
   Controls have accessible names: one-tap cells are
   `"<score>, <n> putt(s)[, fairway hit|, fairway missed]"`, e.g. `"5, 2 putts, fairway missed"`.
-  The switch is a button named `One-tap` / `Keypad`. Undo is `Undo`.
+  The switch is one button, named for what it changes to: `One-tap` or `Keypad`. Undo
+  is `Undo` and writes new ops. The row and column switches are `Lower score`,
+  `Higher score`, `0 or 4+ putts`; cells behind them are named the same way. Holes move
+  with `Prev` / `Next`; the header reads `Hole N · i of n`. Finishing is `Review &
+  Finish` (last hole) then `Save round`. A disagreement reads `Hole N <field>: Watch said
+  X, phone said Y` on the entry screen and the summary, with buttons `Use watch: X` and
+  `Use phone: Y`. If the watch scores the untouched hole on screen, the phone moves to
+  the next open hole; it never moves away from one being entered.
 - **Watch** (Kotlin and Swift, identical): a CLI taking `--dir <store>`, one JSON
   command per stdin line, one JSON reply per line, printed only once durable:
   `{"cmd":"receive","message":"…"}`, `{"cmd":"enter","round":"…","hole":7,"score":5,"putts":2,"fairway":1,"now":ms}`

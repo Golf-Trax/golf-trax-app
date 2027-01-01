@@ -47,6 +47,13 @@ class VectorsTest {
     }
 
     @Test
+    fun times() = cases("times").forEach {
+        val held = ScoreOp("00000000000000aa", "r1", 1, ScoreField.SCORE, 4, (it["held"] as Double).toLong(), "p-00000001", emptyList())
+        val ctx = OpContext("w-00000002", (it["now"] as Double).toLong()) { "00000000000000bb" }
+        assertEquals(it["output"], json(finishRound(listOf(held), "r1", ctx).single().t), "$it")
+    }
+
+    @Test
     fun merges() = cases("merges").forEach { case ->
         val name = case["name"] as String
         val logs = linkedMapOf("p-00000001" to emptyList<ScoreOp>(), "w-00000002" to emptyList())
