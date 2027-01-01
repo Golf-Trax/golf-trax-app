@@ -470,6 +470,43 @@ describe('invalid-ack quarantine', () => {
   })
 })
 
+describe('a rejected round is never lost', () => {
+  /** An account round edited into something the server refuses. */
+  async function quarantine(midFlight?: () => Promise<unknown>) {
+    server.seed({ ...round({ id: 'bad' }), version: 1 })
+    await db.rounds.add(round({ id: 'bad', owner: USER, version: 1, notes: 'only copy' }))
+    global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      let payload: unknown = server.pull(0, '', 100)
+      if (url.pathname === '/api/sync/push') {
+        await midFlight?.()
+        payload = { results: [{ id: 'bad', accepted: false, invalid: true }] }
+      }
+      return { ok: true, status: 200, json: async () => payload } as unknown as Response
+    }) as unknown as typeof fetch
+    await sync(getToken, USER)
+    installFetch(server)
+  }
+
+  it('survives sign-out', async () => {
+    await quarantine()
+    await clearAccountRounds()
+    expect((await db.rounds.get('bad'))?.notes).toBe('only copy')
+  })
+
+  it('survives a stale-cursor resync', async () => {
+    await quarantine()
+    await db.syncState.put({ id: 'sync', userId: USER, lastPulledTs: NOW_MS - 91 * 86_400_000 })
+    await sync(getToken, USER)
+    expect((await db.rounds.get('bad'))?.notes).toBe('only copy')
+  })
+
+  it('stays queued if it was corrected while the push was in flight', async () => {
+    await quarantine(() => db.rounds.update('bad', { updatedAt: '2026-07-02T00:00:00.000Z' }))
+    expect((await db.rounds.get('bad'))?.dirty).toBe(1)
+  })
+})
+
 describe('single-flight coalescing', () => {
   it('coalesces concurrent triggers into one push/pull round-trip', async () => {
     await db.rounds.add(round({ id: 'r1' })) // one pushable round

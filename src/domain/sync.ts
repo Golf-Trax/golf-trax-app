@@ -184,6 +184,25 @@ export function reconcilePushAck(
   return next
 }
 
+/**
+ * Fold a "structurally invalid, not stored" push result into the local round, so
+ * it stops being re-pushed every cycle without ever being lost.
+ *
+ * The device now holds the only copy of this state, so the round becomes
+ * `owner = 'local'`: sign-out (§11.5) and full resync (§11.3) both delete
+ * account-owned rounds on the assumption the server has them. Signing in again
+ * re-offers it (§6.4). Returns null when the round changed mid-flight — it stays
+ * dirty so the newer edit gets its own verdict.
+ */
+export function reconcilePushReject(
+  pushedSnapshot: Pick<Round, 'updatedAt' | 'deletedAt'>,
+  current: Round,
+): Round | null {
+  const unchanged =
+    current.updatedAt === pushedSnapshot.updatedAt && current.deletedAt === pushedSnapshot.deletedAt
+  return unchanged ? { ...current, owner: 'local', dirty: 0 } : null
+}
+
 // --- Selection & payload helpers -----------------------------------------
 
 /**
