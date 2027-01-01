@@ -24,7 +24,9 @@ function timeOf(iso: string | undefined): number {
  */
 export function restoredId(id: string): string {
   const m = /^(.*)~(\d+)$/.exec(id)
-  return m ? `${m[1]}~${Number(m[2]) + 1}` : `${id}~1`
+  const next = m ? Number(m[2]) + 1 : NaN
+  // Past the safe integers, adding one can give the same number back.
+  return m && Number.isSafeInteger(next) ? `${m[1]}~${next}` : `${id}~1`
 }
 
 /**

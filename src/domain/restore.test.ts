@@ -132,3 +132,28 @@ describe('a backup round with an enormous copy number', () => {
     expect(merge?.outcome).toBe('added')
   })
 })
+
+describe('a restore onto a copy number too large to count past', () => {
+  it('finishes, keeping both notes under different ids', () => {
+    const base = {
+      id: 'round~9007199254740992',
+      status: 'complete',
+      holes: [],
+      version: undefined,
+    } as unknown as Round
+    const local = { ...base, notes: 'mine', updatedAt: '2026-07-01T00:00:00.000Z' }
+    const incoming = { ...base, notes: 'theirs', updatedAt: NEW }
+    let lookups = 0
+    const merge = mergeRound(
+      incoming,
+      (id) => {
+        if (++lookups > 500) throw new Error('restore is looping')
+        return id === local.id ? local : undefined
+      },
+      NEW,
+    )
+    expect(merge?.outcome).toBe('added')
+    expect(merge?.write?.notes).toBe('theirs')
+    expect(merge?.write?.id).not.toBe(local.id)
+  })
+})
