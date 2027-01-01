@@ -122,8 +122,16 @@ export class Page {
     return this.run(() => document.activeElement?.blur())
   }
 
-  type(text) {
-    return this.#send('Input.insertText', { text })
+  /** Type into the field just tapped. On a slow phone it takes focus a while later. */
+  async type(text) {
+    const value = () =>
+      this.run(() => {
+        const el = document.activeElement
+        return el instanceof HTMLInputElement ? { text: el.value } : null
+      })
+    await until('a field to type in', value)
+    await this.#send('Input.insertText', { text })
+    await until(`"${text}" to be typed`, async () => (await value())?.text === text)
   }
 
   /** The newest round as IndexedDB holds it: [score, putts, fairway hit] for each hole. */
