@@ -21,7 +21,7 @@ import {
   type PushAck,
   type SyncRound,
 } from '@/domain/sync'
-import { asRestoredCopy, sameContent } from '@/domain/restore'
+import { asCopy, sameContent } from '@/domain/restore'
 import { getSyncState } from './syncState'
 import { useSyncStore, type SyncStatus } from './syncStore'
 
@@ -115,14 +115,14 @@ async function pushChanges(token: string, userId: string): Promise<void> {
   }
 }
 
-/** Store a revived restore under the first id in its chain that isn't deleted. */
+/** Store a revived copy under the first id in its chain that isn't deleted. */
 async function putRevived(round: Round): Promise<boolean> {
   let candidate = round
   for (;;) {
     const existing = await db.rounds.get(candidate.id)
     if (!existing) break
     if (!existing.deletedAt && sameContent(existing, candidate)) return false // already here
-    candidate = asRestoredCopy(candidate)
+    candidate = asCopy(candidate)
   }
   await db.rounds.put(candidate)
   return true

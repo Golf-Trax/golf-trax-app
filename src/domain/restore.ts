@@ -27,9 +27,13 @@ export function restoredId(id: string): string {
   return m ? `${m[1]}~${Number(m[2]) + 1}` : `${id}~1`
 }
 
-/** A copy of `round` under a fresh id, with no server history. */
-export function asRestoredCopy(round: Round): Round {
-  const copy: Round = { ...round, id: restoredId(round.id), dirty: 1, restored: 1 }
+/**
+ * `round` under the next id of its chain, with no server history. Keeps the
+ * `restored` marker only if `round` had it: an edit made here must not be taken
+ * for an old backup just because its copy id was in use.
+ */
+export function asCopy(round: Round): Round {
+  const copy: Round = { ...round, id: restoredId(round.id), dirty: 1 }
   delete copy.deletedAt
   delete copy.version
   delete copy.serverUpdatedAt
@@ -38,11 +42,29 @@ export function asRestoredCopy(round: Round): Round {
   return copy
 }
 
+/** A copy of a backup's (or a restored) round under a fresh id. */
+export function asRestoredCopy(round: Round): Round {
+  return { ...asCopy(round), restored: 1 }
+}
+
+/**
+ * Whether two rounds are on the same course. Hand-entered course ids are only
+ * unique per device (a restore may renumber one), so for those the names decide.
+ */
+export function sameCourse(a: Round, b: Round): boolean {
+  if (a.courseId === b.courseId) return true
+  return (
+    isManualCourseId(a.courseId) &&
+    isManualCourseId(b.courseId) &&
+    a.courseName === b.courseName &&
+    a.clubName === b.clubName
+  )
+}
+
 /** Whether two copies of a round hold the same play data and note. */
 export function sameContent(a: Round, b: Round): boolean {
   const key = (r: Round) =>
     JSON.stringify([
-      r.courseId,
       r.gender,
       r.teeName,
       r.roundLength,
@@ -59,7 +81,7 @@ export function sameContent(a: Round, b: Round): boolean {
       ]),
       r.notes ?? '',
     ])
-  return key(a) === key(b)
+  return sameCourse(a, b) && key(a) === key(b)
 }
 
 /**
@@ -79,9 +101,12 @@ export interface RoundMerge {
   write: Round | null
 }
 
-/** Whether writing `incoming` over `local` would change something `local` holds. */
+/**
+ * Whether writing `incoming` over `local` would change something `local` holds.
+ * A note `incoming` never had does not count: it is carried over.
+ */
 function wouldWipe(incoming: Round, local: Round): boolean {
-  if (incoming.notes !== undefined && local.notes !== undefined && incoming.notes !== local.notes) {
+  if (local.notes && incoming.notes !== undefined && incoming.notes !== local.notes) {
     return true
   }
   return local.holes.some((mine) => {
@@ -92,24 +117,13 @@ function wouldWipe(incoming: Round, local: Round): boolean {
   })
 }
 
-/**
- * Whether `incoming`, though edited later, may not have seen what the device's
- * copy holds, so that neither should replace the other. That is so when the
- * device's copy has a server history and either the backup was built on an older
- * version of it or the device has edits not yet pushed; and when the id is a
- * copy's (`~N`), which two separate edits can arrive at independently.
- */
-function conflicts(incoming: Round, local: Round): boolean {
-  if (!supersedes(incoming, local) || !wouldWipe(incoming, local)) return false
-  if (/~\d+$/.test(incoming.id)) return true
-  const version = local.version ?? 0
-  return version > 0 && (local.dirty === 1 || (incoming.version ?? 0) < version)
-}
-
 /** Merge one live backup round into the device's live round of the same id. */
 function mergeLive(local: Round, incoming: Round, now: string): RoundMerge {
   if (supersedes(incoming, local)) {
     const next: Round = { ...incoming, id: local.id, dirty: 1, restored: 1 }
+    // `restored` yields to a newer server copy. Edits still waiting to be pushed
+    // must not, so a row holding some keeps only the marker it already had.
+    if (local.dirty === 1 && !local.restored) delete next.restored
     // What this device has pushed is its own knowledge, not the backup's.
     if (local.sent) next.sent = local.sent
     else delete next.sent
@@ -120,7 +134,6 @@ function mergeLive(local: Round, incoming: Round, now: string): RoundMerge {
     next.owner = local.owner
     if (local.refused) next.refused = local.refused
     else delete next.refused
-    if (local.sent) next.sent = local.sent
     const version = Math.max(local.version ?? 0, incoming.version ?? 0)
     if (version > 0) next.version = version
     else delete next.version
@@ -165,6 +178,29 @@ function hasTwin(round: Round, find: (id: string) => Round | undefined): boolean
   }
 }
 
+/** Whether `row` already has every score, putt, fairway and note of `round`. */
+function covers(row: Round, round: Round): boolean {
+  // A note the row lacks is not in the way: merging carries it over.
+  return !wouldWipe(row, round)
+}
+
+/**
+ * Whether `incoming` must go beside `local` instead of being merged into it.
+ * `displaced` means `local` is not the row `incoming` came from: it is further
+ * along the copy chain, and may hold something unrelated.
+ */
+function keepBoth(incoming: Round, local: Round, displaced: boolean): boolean {
+  // Never replace something entered on this device.
+  if (supersedes(incoming, local)) return wouldWipe(incoming, local)
+  // Merging would drop `incoming`. That is right for an older copy of the same
+  // round, but not for a different one that merely has the same copy id (`~N`):
+  // two devices can arrive at one independently. A server version on both says
+  // they are the same document.
+  const unrelated =
+    displaced || (/~\d+$/.test(incoming.id) && !(incoming.version && local.version))
+  return unrelated && !covers(local, incoming)
+}
+
 /**
  * Decide what restoring `incoming` should do. `find` looks up the device's row
  * (live or tombstone) by id.
@@ -179,32 +215,36 @@ export function mergeRound(
 ): RoundMerge | null {
   if (incoming.deletedAt) return null
   let candidate: Round = { ...incoming }
-  let local = find(candidate.id)
-  // Deleted on this device: bring it back as a copy, using whichever content is
-  // newer (the deleted row may hold later edits than the backup).
-  while (local?.deletedAt) {
-    const best = supersedes(candidate, local) ? candidate : local
-    const notes = best.notes ?? candidate.notes ?? local.notes
-    candidate = asRestoredCopy({
-      ...best,
-      ...(notes === undefined ? {} : { notes }),
-      id: local.id,
-      owner: local.owner,
-    })
-    local = find(candidate.id)
+  let displaced = false
+  for (;;) {
+    const local = find(candidate.id)
+    if (!local) break
+    if (local.deletedAt) {
+      // Deleted on this device: bring it back as a copy, using whichever content
+      // is newer (the deleted row may hold later edits than the backup). A
+      // displaced round skips the row, which is not a deleted version of it.
+      const best = displaced || supersedes(candidate, local) ? candidate : local
+      const notes = best.notes ?? candidate.notes ?? local.notes
+      candidate = asRestoredCopy({
+        ...best,
+        ...(notes === undefined || displaced ? {} : { notes }),
+        id: local.id,
+        owner: local.owner,
+      })
+      // Rows further along may be other copies, deleted or not.
+      displaced = true
+    } else if (keepBoth(candidate, local, displaced)) {
+      candidate = asRestoredCopy({ ...candidate, id: local.id, owner: local.owner })
+      displaced = true
+    } else {
+      return mergeLive(local, candidate, now)
+    }
   }
-  // Keep both rather than wipe one.
-  while (local && !local.deletedAt && conflicts(candidate, local)) {
-    candidate = asRestoredCopy({ ...candidate, id: local.id, owner: local.owner })
-    local = find(candidate.id)
-  }
-  // The copy's own id was deleted: move along the chain as above.
-  if (local?.deletedAt) return mergeRound(candidate, find, now)
-  if (!local) {
-    if (hasTwin(candidate, find)) return { outcome: 'unchanged', write: null }
-    return { outcome: 'added', write: { ...candidate, dirty: 1, restored: 1 } }
-  }
-  return mergeLive(local, candidate, now)
+  if (hasTwin(candidate, find)) return { outcome: 'unchanged', write: null }
+  const write: Round = { ...candidate, dirty: 1, restored: 1 }
+  // The server's refusal was of the other device's copy; this one is untried.
+  delete write.refused
+  return { outcome: 'added', write }
 }
 
 function isComplete(c: CachedCourse): boolean {

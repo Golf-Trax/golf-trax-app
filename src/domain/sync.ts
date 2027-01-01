@@ -19,7 +19,7 @@
  *    concurrent edit at the same-or-older base (§11.2) and is never resurrected.
  */
 import type { Round } from '@/db/types'
-import { asRestoredCopy, sameContent } from './restore'
+import { asCopy, asRestoredCopy, sameContent, sameCourse } from './restore'
 
 /** Tombstones are retained 90 days, then GC'd; older cursors force a full resync (§11.3). */
 export const TOMBSTONE_TTL_DAYS = 90
@@ -136,13 +136,18 @@ export interface ApplyResult {
  * can later clear it) and `dirty = 0` (it now matches the server).
  */
 export function applyPull(local: Round | null, remote: SyncRound, accountId: string): ApplyResult {
-  const applied = (): Round => ({ ...(remote as Round), owner: accountId, dirty: 0 })
+  const applied = (): Round => {
+    const next: Round = { ...(remote as Round), owner: accountId, dirty: 0 }
+    // A hand-entered course can be numbered differently here: keep our number.
+    if (local && sameCourse(local, next)) next.courseId = local.courseId
+    return next
+  }
   if (!local) return { round: applied(), changed: true }
 
   // A copy belonging to another account stays with that account.
   const owner = local.owner && local.owner !== 'local' ? local.owner : accountId
   const copy = (): Round => {
-    const c: Round = { ...asRestoredCopy(local), owner }
+    const c: Round = { ...asCopy(local), owner }
     delete c.restored
     return c
   }

@@ -209,3 +209,118 @@ describe('deleting a round the server may already hold', () => {
     expect((await db.rounds.get('r1'))?.deletedAt).toBeDefined()
   })
 })
+
+describe('restoring never loses what was entered here', () => {
+  const holes = (first?: number, second?: number) =>
+    [first, second].map((score, i) => ({
+      holeNumber: i + 1,
+      par: 4,
+      handicap: i + 1,
+      yardage: 400,
+      ...(score === undefined ? {} : { score }),
+    }))
+  const all = async () =>
+    (await db.rounds.toArray())
+      .filter((r) => !r.deletedAt)
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map((r) => [r.id, r.holes.map((h) => h.score ?? null), r.notes])
+
+  it.each(['draft', 'complete'] as const)(
+    'keeps both when a newer %s copy lacks a score entered here, once',
+    async (status) => {
+      await db.rounds.add(round({ status, dirty: 1, holes: holes(5) }))
+      const theirs = data({
+        rounds: [round({ status, updatedAt: NEW, holes: holes(undefined, 4) })],
+      })
+      await importBackup(theirs)
+      await importBackup(theirs)
+      expect(await all()).toEqual([
+        ['r1', [5, null], undefined],
+        ['r1~1', [null, 4], undefined],
+      ])
+    },
+  )
+
+  it('updates the kept copy from a later backup of the same phone', async () => {
+    await db.rounds.add(round({ dirty: 1, holes: holes(5) }))
+    await importBackup(data({ rounds: [round({ updatedAt: NEW, holes: holes(undefined, 4) })] }))
+    const later = round({ updatedAt: '2026-07-06T00:00:00.000Z', holes: holes(6, 4) })
+    await importBackup(data({ rounds: [later] }))
+    await importBackup(data({ rounds: [later] }))
+    expect(await all()).toEqual([
+      ['r1', [5, null], undefined],
+      ['r1~1', [6, 4], undefined],
+    ])
+  })
+
+  it('does not drop the incoming round because its copy id holds another', async () => {
+    await db.rounds.bulkAdd([
+      round({ dirty: 1, holes: holes(5) }),
+      round({ id: 'r1~1', holes: holes(7), updatedAt: '2026-07-09T00:00:00.000Z' }),
+    ])
+    const theirs = data({ rounds: [round({ updatedAt: NEW, holes: holes(undefined, 4) })] })
+    await importBackup(theirs)
+    await importBackup(theirs)
+    expect((await all()).map((r) => r[1])).toEqual([
+      [5, null],
+      [7, null],
+      [null, 4],
+    ])
+  })
+
+  it('does not drop it for a deleted row under the copy id either', async () => {
+    await db.rounds.bulkAdd([
+      round({ dirty: 1, holes: holes(5) }),
+      round({
+        id: 'r1~1',
+        holes: holes(7),
+        updatedAt: '2026-07-09T00:00:00.000Z',
+        deletedAt: '2026-07-09T00:00:00.000Z',
+      }),
+    ])
+    await importBackup(data({ rounds: [round({ updatedAt: NEW, holes: holes(undefined, 4) })] }))
+    expect((await all()).map((r) => [r[0], r[1]])).toEqual([
+      ['r1', [5, null]],
+      ['r1~2', [null, 4]],
+    ])
+  })
+
+  it('restores the backup, not another copy deleted since under the next id', async () => {
+    const gone = { deletedAt: '2026-07-09T00:00:00.000Z', version: 1 }
+    await db.rounds.bulkAdd([
+      round({ ...gone, holes: holes(5) }),
+      round({ ...gone, id: 'r1~1', holes: holes(7), updatedAt: '2026-07-09T00:00:00.000Z' }),
+    ])
+    await importBackup(data({ rounds: [round({ updatedAt: NEW, holes: holes(undefined, 4) })] }))
+    expect((await all()).map((r) => [r[0], r[1]])).toEqual([['r1~2', [null, 4]]])
+  })
+
+  it('brings in a different copy that shares an id, even if it is older', async () => {
+    await db.rounds.add(round({ id: 'r1~1', holes: holes(7), updatedAt: NEW }))
+    const theirs = data({ rounds: [round({ id: 'r1~1', holes: holes(undefined, 4) })] })
+    await importBackup(theirs)
+    await importBackup(theirs)
+    expect(await all()).toEqual([
+      ['r1~1', [7, null], undefined],
+      ['r1~2', [null, 4], undefined],
+    ])
+  })
+
+  it('leaves unpushed edits able to survive a newer server copy', async () => {
+    await db.rounds.add(round({ dirty: 1, version: 1, owner: 'auth0|a', holes: holes(5) }))
+    await importBackup(data({ rounds: [round({ updatedAt: NEW, holes: holes(5, 4) })] }))
+    expect((await getRound('r1'))?.restored).toBeUndefined()
+  })
+
+  it('does not carry a refusal over to the device it is restored on', async () => {
+    const { backup } = parseBackup(
+      JSON.stringify({
+        app: 'golftrax',
+        schemaVersion: 1,
+        data: { rounds: [round({ refused: 1 })] },
+      }),
+    )
+    await importBackup(backup.data)
+    expect((await getRound('r1'))?.refused).toBeUndefined()
+  })
+})

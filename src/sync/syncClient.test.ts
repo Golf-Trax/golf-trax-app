@@ -1008,3 +1008,103 @@ describe('faults found by reviewing the pull rules', () => {
     expect(await db.rounds.get('r1')).toMatchObject({ version: 2, dirty: 0, notes: 'theirs' })
   })
 })
+
+describe('several devices keeping copies of one round', () => {
+  const devices = new Map<string, Round[]>()
+  const states = new Map<string, unknown[]>()
+  let current = ''
+  let tick = 0
+
+  async function use(name: string) {
+    if (current) {
+      devices.set(current, await db.rounds.toArray())
+      states.set(current, await db.syncState.toArray())
+    }
+    await db.rounds.clear()
+    await db.syncState.clear()
+    await db.rounds.bulkPut(devices.get(name) ?? [])
+    await db.syncState.bulkPut((states.get(name) ?? []) as never)
+    current = name
+  }
+  const syncAs = async (name: string) => {
+    await use(name)
+    await sync(getToken, USER)
+  }
+  const type = async (name: string, notes: string) => {
+    await use(name)
+    vi.setSystemTime(NOW_MS + ++tick * 1000)
+    await updateRoundNotes('r1', notes)
+  }
+  const serverNotes = () =>
+    [...server.docs.values()].filter((d) => !d.deletedAt).map((d) => d.notes)
+
+  /** A, B and C hold r1 and a kept copy of it, r1~1. */
+  async function threeDevicesWithACopy() {
+    devices.clear()
+    states.clear()
+    current = ''
+    await db.rounds.add(round({ notes: 'start' }))
+    current = 'A'
+    for (const d of ['A', 'B', 'C']) await syncAs(d)
+    await type('A', 'a1')
+    await type('B', 'b1')
+    for (const d of ['A', 'B', 'A', 'C']) await syncAs(d)
+  }
+
+  it.each([false, true])('keeps every note (original deleted elsewhere: %s)', async (deleted) => {
+    await threeDevicesWithACopy()
+    await type('A', 'AAA')
+    await type('B', 'BBB')
+    await type('C', 'CCC')
+    if (deleted) {
+      const { serverTs, ...doc } = server.docs.get('r1')!
+      void serverTs
+      server.seed({ ...doc, version: doc.version + 1, deletedAt: '2026-07-20T00:00:00.000Z' })
+    }
+    for (const d of ['A', 'C', 'B', 'A', 'C', 'B']) await syncAs(d)
+    expect(serverNotes()).toEqual(expect.arrayContaining(['AAA', 'BBB', 'CCC']))
+  })
+
+  it('does not mark an edit as a restored backup when its copy id is taken', async () => {
+    await threeDevicesWithACopy()
+    await type('A', 'AAA')
+    await type('B', 'BBB')
+    await syncAs('A')
+    await use('B')
+    // The push that would follow the pull fails, so the row can be inspected.
+    const real = global.fetch
+    let pushes = 0
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes('/api/sync/push') && ++pushes > 1) throw new Error('offline')
+      return real(input, init)
+    }) as unknown as typeof fetch
+    await sync(getToken, USER)
+    const mine = await db.rounds.filter((r) => r.notes === 'BBB').first()
+    expect(mine?.id).toBe('r1~2')
+    expect(mine?.restored).toBeUndefined()
+  })
+})
+
+describe('a hand-entered course numbered differently on two devices', () => {
+  const manual = { courseName: 'Back Field', clubName: 'Back Field', courseId: 'manual-1' }
+
+  it('does not turn one round into two', async () => {
+    // Saved on this device under manual-2, and on the other under manual-1.
+    server.seed({ ...round({ ...manual, updatedAt: '2026-07-02T00:00:00.000Z' }), version: 1 })
+    await db.rounds.add(round({ ...manual, courseId: 'manual-2' }))
+    await sync(getToken, USER)
+    await sync(getToken, USER)
+    const rows = await db.rounds.toArray()
+    expect(rows.map((r) => [r.id, r.courseId])).toEqual([['r1', 'manual-2']])
+    expect([...server.docs.keys()]).toEqual(['r1'])
+  })
+
+  it('keeps this device pointing at its own course when the other copy wins', async () => {
+    server.seed({ ...round({ ...manual, notes: 'theirs' }), version: 2 })
+    await db.rounds.add(
+      round({ ...manual, courseId: 'manual-2', owner: USER, version: 1, dirty: 0 }),
+    )
+    await sync(getToken, USER)
+    expect(await db.rounds.get('r1')).toMatchObject({ courseId: 'manual-2', notes: 'theirs' })
+  })
+})

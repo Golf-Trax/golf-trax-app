@@ -382,6 +382,13 @@ copy under a new id (`{id}~1`, as in §11.13). Not copied: our own write whose
 reply was lost, an unpushed delete (it stays deleted), and a restored backup
 older than the server's copy (its note is kept if the server's has none).
 
+A copy moved to the next free id (`~2`, `~3`, …) because its own was taken is
+still an edit, not a restored backup: it does not yield to the server.
+
+Hand-entered course ids are only unique per device, so when comparing rounds two
+hand-entered ids with the same club and course names are the same course. A pull
+keeps this device's id for it.
+
 Once a tombstone has expired the server can take the same id as new, counting
 `version` from 1 again. A pulled copy with a version no higher than the local
 one, but a later `serverUpdatedAt`, is therefore the current one.
@@ -499,10 +506,21 @@ idempotent (§11.4, §11.9); compare-and-clear preserves a mid-flight edit.
 Rules live in `domain/restore.ts`. A restore brings back what is missing, never
 replaces data with an older copy (by `updatedAt`), never puts a draft over a
 saved round, and never deletes. The device keeps its `owner` and base `version`.
-A later copy that would change notes or scores the device holds is added beside
-it instead (`{id}~1`) if the device's round has a server history and the backup
-was built on an older `version` or the device has unpushed edits, or if the id is
-already a copy's.
+A later copy that would change or drop a score, putt, fairway or note the device
+holds is added beside it instead (`{id}~1`), draft or saved, signed in or not.
+The device's round is left as it was. A later backup from the same source updates
+that copy in place.
+
+A backup round that has to go along the chain is never dropped because a
+different round holds the next id: it moves on until it finds a row that already
+holds everything it does, or a free id. The same applies to a backup's `~N` copy
+meeting a different one under that id, unless both have a server `version` (then
+they are one document). So restoring an old backup after editing a kept copy can
+add one more copy holding the old values; restoring it again adds nothing.
+
+A restore over unpushed edits does not mark the row `restored`, so those edits do
+not yield to a newer server copy. A restored round does not inherit the
+`refused` mark.
 
 Delete still wins: a deleted id is never made live again. A deleted round is
 restored as a copy under a new id (`{id}~1`, then `~2`, …). If the delete is
