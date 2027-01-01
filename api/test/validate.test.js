@@ -125,3 +125,12 @@ test('never refuses a deletion over bad hole values', () => {
   assert.equal(clean.holes.length, 1)
   assert.equal('score' in clean.holes[0], false)
 })
+
+test('never stores what only a device keeps about a round', () => {
+  const clean = validateRound(
+    round({ dirty: 1, owner: 'x', restored: 1, refused: 1, sent: ['a'], base: { holes: [] } }),
+  )
+  for (const field of ['dirty', 'owner', 'restored', 'refused', 'sent', 'base']) {
+    assert.equal(field in clean, false, field)
+  }
+})

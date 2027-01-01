@@ -102,20 +102,38 @@ describe('a pull', () => {
     expect(sent.filter((o) => o.hole === 2 && o.field === 'score').map((o) => o.value)).toEqual([6])
   })
 
-  it('shows both when another device really entered something else, once', async () => {
-    await finishAndPush()
+  /** Another device makes hole 1 a 4, after the 5 here reached the cloud. */
+  function correctedElsewhere() {
     const other = structuredClone(stored.get(ID)!)
     other.holes[0].score = 4
     other.updatedAt = new Date(Date.now() + 1000).toISOString()
     server.write(other, 2)
+  }
+
+  it('shows both when another device really entered something else, once', async () => {
+    await finishAndPush()
+    correctedElsewhere()
+    await enterHoleScore(ID, 1, { score: 7 }) // and this phone changed it too
+    await enterHoleScore(ID, 2, { score: 3 })
+    await sync(token, USER)
+    await sync(token, USER)
+    const r = await local()
+    expect(score(r, 2)).toBe(3)
+    const conflicts = conflictsIn(await opsOf(ID))
+    expect(conflicts).toHaveLength(1)
+    expect(conflicts[0].values.sort()).toEqual([4, 7])
+    expect(stored.get(ID)).toMatchObject({ version: 3 })
+  })
+
+  it('takes a correction made elsewhere to a score this phone left alone', async () => {
+    await finishAndPush()
+    correctedElsewhere()
     await enterHoleScore(ID, 2, { score: 3 })
     await sync(token, USER)
     await sync(token, USER)
     const r = await local()
     expect([score(r, 1), score(r, 2)]).toEqual([4, 3])
-    const conflicts = conflictsIn(await opsOf(ID))
-    expect(conflicts).toHaveLength(1)
-    expect(conflicts[0].values.sort()).toEqual([4, 5])
+    expect(conflictsIn(await opsOf(ID))).toEqual([])
     expect(stored.get(ID)).toMatchObject({ version: 3 })
   })
 

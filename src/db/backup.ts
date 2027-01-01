@@ -67,6 +67,7 @@ function claim(r: Round, owner: string): Round | null {
   delete claimed.refused
   delete claimed.serverUpdatedAt
   delete claimed.sent
+  delete claimed.base
   return claimed
 }
 

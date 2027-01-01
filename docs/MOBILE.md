@@ -90,25 +90,37 @@ over the heads. Base ids are deterministic so running it twice adds nothing.
 A cloud pull replaces the whole card. An unsent local version that would be
 replaced is kept as a copy (PHASE2.md §11.2), except where it can be merged: the
 pulled round is newer, neither copy is deleted, and the local one has unsent edits
-and ops, is not an untouched restored backup, and is not our own write coming
-back. Then `mergePull` (`src/domain/sync.ts`) goes hole by hole. Where the cards
-differ:
+and ops or a base, is not an untouched restored backup, is not our own write
+coming back, and is not a `~N` copy the server never had. Then `mergePull`
+(`src/domain/sync.ts`) merges score by score against `Round.base`, what the server
+last had (`src/domain/serverCard.ts`):
 
-- the cloud is blank → the local score stays;
-- the log already holds the cloud's value → the cloud is repeating something this
-  phone has since replaced, or already shows as a conflict; the local score stays;
-- otherwise another device entered it → it becomes an op from `p-c10d0000` ("Other
-  device") with `over: []`, `t` = the cloud round's `updatedAt`, and an id built
-  from the version, hole, field and value. §3 then picks the winner and the player
-  sees both.
+- only the cloud changed it → the cloud's is taken, including a clear;
+- only this phone changed it → the local one stays;
+- both changed it, differently → the cloud's joins the log as an op from
+  `p-c10d0000` ("Other device") with `over: []`. §3 picks the winner and the
+  player sees both.
+
+A clean round needs no base, as its card is the base. Whatever first edits it
+stores one, and it goes when the server has the edits. It is never sent.
+
+With no base to go by (a round left unsent by an earlier version, or never
+synced), two different scores are shown as a conflict, and a value only one side
+has is kept. The same holds when a push was never answered and the server has
+since been written more than once: it may have had this phone's values meanwhile.
+
+The note is compared the same way. Only if both changed it (or there is no base)
+does the cloud's stay on the round and this device's go on a copy.
+
+Every pull that changes the card also records it in the log, as ops from
+`p-c10d0000` replacing the ones that showed the old value. Otherwise the log would
+lag the card, and a later edit would record the pulled values as this phone's own,
+newer than a correction made elsewhere. It also sends the pulled scores to the
+watch; a watch edit made without having seen them shows as a conflict.
 
 The merged round takes the cloud's version, stays dirty and is pushed in the same
-sync. A note can't merge: if the two differ, the cloud's stays on the round and
-this device's is kept on a copy. Repeating a pull changes nothing. The author id is phone-shaped so that watch
+sync. Repeating a pull changes nothing. The author id is phone-shaped so that watch
 apps need no change to accept it; they call it the phone.
-
-One thing this can't see: another device deliberately setting a score *back* to a
-value this phone has replaced looks the same as an old copy, and the phone's stays.
 
 ## 5. Messages
 

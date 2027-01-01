@@ -166,6 +166,8 @@ Add sync bookkeeping without disturbing the existing tables:
   - `refused?: 1` — the server rejected the last edit as malformed. It leaves the
     push queue (`dirty = 0`) but is offered again once per page load, and counts as
     unsaved at sign-out.
+  - `base?` — the scores and note the server last had, kept while a round has
+    unsent edits, so a pull can tell who changed what (docs/MOBILE.md §4).
   - `version?: number` / `serverUpdatedAt?: string` — the last server-stamped
     version seen, used for the compare-and-clear in §11.4 and as the LWW input.
   These fields are **not** sent to the UI as round data; they drive the sync
@@ -393,10 +395,10 @@ copy under a new id (`{id}~1`, as in §11.13). Not copied: our own write whose
 reply was lost, an unpushed delete (it stays deleted), and a restored backup
 older than the server's copy (its note is kept if the server's has none).
 
-A round with a score log is the exception when both copies are live and the
-server's is newer: the scores merge hole by hole (`mergePull`, docs/MOBILE.md §4)
-and no copy is made, except to keep this device's note when both have different
-ones. A restored backup still follows the rules above.
+A round with a score log or a base is the exception when both copies are live and
+the server's is newer: scores and note merge against what the server last had
+(`mergePull`, docs/MOBILE.md §4), and no copy is made except to keep this device's
+note when both changed it. A restored backup still follows the rules above.
 
 Our own write is recognised by both its `updatedAt` and its content (`sentMark`
 in `domain/sync.ts`). The time alone is not enough: restoring a backup onto

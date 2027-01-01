@@ -135,9 +135,9 @@ async function pushChanges(token: string, userId: string, signal: AbortSignal): 
   for (let i = 0; i < pushable.length; i += SYNC_PAGE_LIMIT) {
     const page = pushable.slice(i, i + SYNC_PAGE_LIMIT)
     // Snapshot the compare-and-clear keys at send time (§11.4).
-    const snapshots = new Map(
-      page.map((r) => [r.id, { updatedAt: r.updatedAt, deletedAt: r.deletedAt }]),
-    )
+    const snapshots = new Map(page.map((r) => [r.id, r]))
+    /** Rounds with an earlier push that was never answered. */
+    const unanswered = new Set<string>()
     const marks = new Map(page.map((r) => [r.id, sentMark(r)]))
     // Adopted before it is sent, not when the answer comes: if that is lost, the
     // account may have the round, and nobody else may be given it (§11.5). What is
@@ -153,6 +153,9 @@ async function pushChanges(token: string, userId: string, signal: AbortSignal): 
           const mark = marks.get(r.id)!
           const earlier = (r.sent ?? []).filter((s) => s !== mark && s.includes('\n'))
           r.sent = [...earlier, mark].slice(-10)
+          // Until an answer comes, the server may or may not have this.
+          if (r.base?.unsure) unanswered.add(r.id)
+          if (r.base) r.base = { ...r.base, unsure: 1 }
           if (!isAccountOwned(r)) r.owner = userId
         })
     })
@@ -177,6 +180,13 @@ async function pushChanges(token: string, userId: string, signal: AbortSignal): 
           : reconcilePushAck(snap, current, ack, userId)
         if (next && ack.invalid) refused.add(ack.id)
         if (next) await db.rounds.put(next)
+        // Turned down, so nothing of ours went in unheard.
+        if (!ack.accepted && !unanswered.has(ack.id)) {
+          await db.rounds
+            .where('id')
+            .equals(ack.id)
+            .modify((r) => void delete r.base?.unsure)
+        }
       }
     })
   }
@@ -373,6 +383,7 @@ export function asLocal(round: Round): Round {
   delete next.serverUpdatedAt
   delete next.restored
   delete next.sent
+  delete next.base
   return next
 }
 

@@ -204,6 +204,8 @@ function validateRound(v: unknown): Round | null {
   else delete round.serverUpdatedAt
   if (v.refused === 1) round.refused = 1
   else delete round.refused
+  // Only this device's own sync can say what the server last had.
+  delete round.base
   return round
 }
 

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Round } from '@/db/types'
 import { conflictsIn, enterScore, explainRound, mergeOps, parseOp, MAX_T, type ScoreOp } from './scoreOps'
 import { CLOUD_DEVICE, mergePull, needsMerge, toSyncPayload, type SyncRound } from './sync'
+import { cardOf } from './serverCard'
 
 const hole = (holeNumber: number, score?: number) => ({
   holeNumber, par: 4, handicap: holeNumber, yardage: 400, ...(score !== undefined && { score }),
@@ -50,13 +51,15 @@ describe('mergePull', () => {
   })
 
   it('keeps a correction of the score the cloud still has', () => {
-    const out = merge(card([6]), tap(tap([], 1, 5), 1, 6), cloud([5]))
+    const out = merge(card([6], { base: cardOf(card([5])) }), tap(tap([], 1, 5), 1, 6), cloud([5]))
     expect(scoresOf(out.round)).toEqual([6])
     expect(out.added).toEqual([])
   })
 
   it('keeps a clear of the score the cloud still has', () => {
-    const out = merge(card([undefined]), tap(tap([], 1, 5), 1, null), cloud([5]))
+    const local = card([undefined], { base: cardOf(card([5])) })
+    const out = merge(local, tap(tap([], 1, 5), 1, null), cloud([5]))
+    expect(out.added).toEqual([])
     expect(scoresOf(out.round)).toEqual([undefined])
   })
 
@@ -110,5 +113,40 @@ describe('mergePull', () => {
     const ops = tap([], 1, 5)
     expect(merge(card([5], { notes: 'a' }), ops, cloud([5], { notes: 'b' })).round.notes).toBe('b')
     expect(merge(card([5], { notes: 'a' }), ops, cloud([5])).round.notes).toBe('a')
+  })
+})
+
+describe('mergePull against what the server last had', () => {
+  const edited = (scores: (number | undefined)[], was: (number | undefined)[], over: Partial<Round> = {}) =>
+    card(scores, { base: cardOf(card(was)), version: 1, ...over })
+
+  it('takes a value only the cloud changed, though this log has held it before', () => {
+    const ops = tap(tap([], 1, 5), 1, 4)
+    const out = merge(edited([4], [4]), ops, cloud([5], { version: 2, updatedAt: '2000-01-01T00:00:00.000Z' }))
+    expect(scoresOf(out.round)).toEqual([5])
+    expect(conflictsIn(out.all)).toEqual([])
+  })
+
+  it('gives a value that returns an id the log has not used', () => {
+    const remote = cloud([5], { version: 2 })
+    const first = merge(edited([4], [4]), tap([], 1, 4), remote)
+    const again = merge(edited([4], [4]), tap(first.all, 1, 4, T + 5000), remote)
+    expect(again.added).toHaveLength(1)
+    expect(again.added[0].id).not.toBe(first.added[0].id)
+    expect(scoresOf(again.round)).toEqual([5])
+  })
+
+  it('distrusts the base of an unanswered push only once others have written since', () => {
+    const local = edited([5], [4])
+    local.base!.unsure = 1
+    const ops = tap([], 1, 5)
+    expect(conflictsIn(merge(local, ops, cloud([4], { version: 2 })).all)).toEqual([])
+    expect(conflictsIn(merge(local, ops, cloud([4], { version: 3 })).all)).toHaveLength(1)
+  })
+
+  it('records the cloud card as the new base, and repeating the pull adds nothing', () => {
+    const once = merge(edited([4, 6], [4, undefined]), tap(tap([], 1, 4), 2, 6), cloud([5], { version: 2 }))
+    expect(once.round.base).toEqual(cardOf(card([5])))
+    expect(merge(once.round, once.all, cloud([5], { version: 2 })).added).toEqual([])
   })
 })

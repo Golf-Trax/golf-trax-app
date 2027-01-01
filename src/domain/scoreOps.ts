@@ -210,7 +210,10 @@ export function finishRound(ops: ScoreOp[], round: string, ctx: OpContext): Scor
   ]
 }
 
-export function holeValue(h: HoleEntry, field: 'score' | 'putts' | 'fairway'): number | null {
+export function holeValue(
+  h: Pick<HoleEntry, 'score' | 'putts' | 'fairwayHit'>,
+  field: 'score' | 'putts' | 'fairway',
+): number | null {
   if (field === 'fairway') return h.fairwayHit === undefined ? null : h.fairwayHit ? 1 : 0
   return h[field] ?? null
 }

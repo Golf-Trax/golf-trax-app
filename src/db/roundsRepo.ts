@@ -12,6 +12,7 @@ import type { Gender, HoleEntry, Round, RoundLength } from './types'
 import type { ApiCourse } from '@/api/types'
 import { findTee, formatCourseName } from '@/domain/course'
 import { sortableDate } from '@/domain/dates'
+import { baseBeforeEdit } from '@/domain/serverCard'
 import { buildHoles, computeTotals, type HolePatch } from '@/domain/round'
 import {
   enterHolePatches,
@@ -104,7 +105,9 @@ export async function updateRoundNotes(id: string, notes: string): Promise<void>
   await db.transaction('rw', VIEWER_TABLES, async () => {
     const round = await db.rounds.get(id)
     if (!round || !(await isShown(round))) return
+    const base = baseBeforeEdit(round)
     await db.rounds.update(id, {
+      ...(base && { base }),
       notes,
       updatedAt: new Date().toISOString(),
       dirty: 1,

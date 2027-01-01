@@ -22,7 +22,15 @@ import {
   type ScoreEntry,
   type ScoreOp,
 } from '@/domain/scoreOps'
-import { applyPull, hasUnsaved, mergePull, needsMerge, type SyncRound } from '@/domain/sync'
+import {
+  applyPull,
+  followCard,
+  hasUnsaved,
+  mergePull,
+  needsMerge,
+  type SyncRound,
+} from '@/domain/sync'
+import { baseBeforeEdit } from '@/domain/serverCard'
 import {
   GONE_WINDOW_MS,
   LINK_VERSION,
@@ -98,7 +106,9 @@ async function commit({ round, ops }: ScoredRound, fresh: ScoreOp[], now: number
   await db.scoreOps.bulkPut(fresh)
   let next = applyOps(round, all, fresh)
   if (next !== round) {
+    const base = baseBeforeEdit(round)
     next = { ...next, updatedAt: new Date(now).toISOString(), dirty: 1 }
+    if (base) next.base = base
     // Edited by the golfer, so no longer just what a backup held.
     delete next.restored
     // Saved while signed in: it is that account's even before it can be pushed,
@@ -360,21 +370,27 @@ export async function storePulledRound(
   // here, and the other person's is the only copy of what it holds.
   if (local && isAccountOwned(local) && local.owner !== accountId && hasUnsaved(local)) return false
   await db.linkState.delete(`cleared:${remote.id}`)
-  if (needsMerge(local, remote) && (await opsOf(remote.id)).length > 0) {
+  // With neither a log nor a base there is no telling an edit from an old value.
+  if (needsMerge(local, remote) && (local.base || (await opsOf(remote.id)).length > 0)) {
     const held = await loadExplained(remote.id, await opContext(now))
     if (held) {
-      const { round, added } = mergePull(held.round, held.ops, remote, accountId)
+      const { round, added, keepNote } = mergePull(held.round, held.ops, remote, accountId)
       await db.scoreOps.bulkPut(added)
       await db.rounds.put(round)
-      // Scores merge hole by hole; a note can't, so a differing one is kept beside it.
-      if (local.notes && remote.notes && local.notes !== remote.notes) {
+      // Scores merge one by one; a note can't, so one that lost is kept beside it.
+      if (keepNote) {
         await putRevived({ ...asCopy(held.round), owner: accountId })
       }
       return true
     }
   }
   const { round, changed, revived } = applyPull(local, remote, accountId)
-  if (changed) await db.rounds.put(round)
+  if (changed) {
+    await db.rounds.put(round)
+    const ops = round.deletedAt ? [] : await opsOf(round.id)
+    // The log follows the card, so the watch hears of it too.
+    if (ops.length) await db.scoreOps.bulkPut(followCard(ops, round, remote))
+  }
   const kept = revived ? await putRevived(revived) : false
   return kept || (changed && round.dirty === 1)
 }

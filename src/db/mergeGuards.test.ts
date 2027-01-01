@@ -11,6 +11,7 @@ import { queueRevocations } from '@/sync/shareRevocation'
 import { signInAs } from '@/test/account'
 import { importBackup } from './backup'
 import { db } from './db'
+import { updateRoundNotes } from './roundsRepo'
 import { enterHoleScore, opsOf, storePulledRound } from './scoreRepo'
 import type { Round } from './types'
 
@@ -35,7 +36,8 @@ describe('a pulled round that changed here too', () => {
 
   it('merges scores hole by hole and keeps both notes', async () => {
     await signInAs(A)
-    await db.rounds.add(round({ notes: 'mine' }))
+    await db.rounds.add(round())
+    await updateRoundNotes(id, 'mine')
     await enterHoleScore(id, 1, { score: 5 })
     const theirs = round().holes.map((h, i) => (i === 1 ? { ...h, score: 3 } : h))
     await storePulledRound(newer({ holes: theirs, notes: 'theirs' }), A)

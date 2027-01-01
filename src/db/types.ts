@@ -64,6 +64,14 @@ export interface HoleEntry {
   gir?: boolean
 }
 
+/** The parts of a round two devices can each change: its scores and its note. */
+export interface ServerCard {
+  holes: Pick<HoleEntry, 'holeNumber' | 'score' | 'putts' | 'fairwayHit'>[]
+  notes?: string
+  /** A push went unanswered, so the server may since have held something newer. */
+  unsure?: 1
+}
+
 export interface Round {
   id: string
   courseId: string
@@ -131,6 +139,12 @@ export interface Round {
    * never sent.
    */
   sent?: string[]
+  /**
+   * What the server last had of a round with unsent edits, so that a pull can
+   * tell which side changed each score and the note (`mergePull`). A clean round
+   * needs none: its card is that. Local-only; never sent, never read from a file.
+   */
+  base?: ServerCard
 }
 
 /** Local user profile. Single row, id === 'profile'. */

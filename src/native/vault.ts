@@ -8,6 +8,7 @@
  * held that IndexedDB lacks has been put back.
  */
 import { registerPlugin } from '@capacitor/core'
+import { baseBeforeEdit } from '@/domain/serverCard'
 import { db } from '@/db/db'
 import { mergeRounds, opsOf } from '@/db/scoreRepo'
 import type { Round } from '@/db/types'
@@ -90,7 +91,13 @@ async function restore({ round, ops }: Saved): Promise<void> {
     round.updatedAt > existing.updatedAt &&
     (round.version ?? 0) >= (existing.version ?? 0)
   if (notesLost) {
-    await db.rounds.update(round.id, { notes: round.notes, updatedAt: round.updatedAt, dirty: 1 })
+    const base = baseBeforeEdit(existing)
+    await db.rounds.update(round.id, {
+      ...(base && { base }),
+      notes: round.notes,
+      updatedAt: round.updatedAt,
+      dirty: 1,
+    })
   }
   const held = new Set((await opsOf(round.id)).map((o) => o.id))
   if (ops.some((o) => !held.has(o.id))) await mergeRounds([{ seed: seedOf(round), ops }])
