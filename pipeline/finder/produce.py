@@ -73,12 +73,14 @@ def run(sel, out, model):
             if all(os.path.exists(f'{out}/{i}.geojson') for i in poly) or not os.popen('pgrep -f "[p]roduce.py fetch"').read(): break
             time.sleep(3); continue
         for f in fs:
-            cid = f[:-4]
+            cid = f[:-4]; mine = f'{Q}{cid}.work{os.getpid()}'
+            try: os.rename(Q + f, mine)          # several finders can share the queue: whoever renames the file has it
+            except FileNotFoundError: continue
             if cid in poly:
                 try:
-                    c = np.load(Q + f); j = find(net, P.Grid(shapely.from_wkb(poly[cid]), bp.get(cid)), list(c['photos']), c['dem'], c['years'].tolist(), dict(course_id=cid, version=h)); write(f'{out}/{cid}.geojson', j); n += 1
+                    c = np.load(mine); j = find(net, P.Grid(shapely.from_wkb(poly[cid]), bp.get(cid)), list(c['photos']), c['dem'], c['years'].tolist(), dict(course_id=cid, version=h)); write(f'{out}/{cid}.geojson', j); n += 1
                 except Exception as e: print(cid, type(e).__name__, str(e)[:150], flush=True); write(f'{out}/{cid}.geojson.err', dict(err=str(e)[:200]))
-            os.remove(Q + f)
+            os.remove(mine)
             if n % 50 == 0 and n: print(n, 'done', round(time.time() - t), 's', flush=True)
     print('finished', n, flush=True)
 
