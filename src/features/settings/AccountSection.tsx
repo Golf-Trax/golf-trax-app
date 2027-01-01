@@ -13,7 +13,7 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { useAuth } from '@/auth/authContext'
 import { useSyncStore, type SyncStatus } from '@/sync/syncStore'
 import { isAccountOwned } from '@/sync/syncClient'
-import { checkSignOut, completeSignOut, type SignOutCheck } from '@/sync/signOut'
+import { checkSignOut, completeSignOut } from '@/sync/signOut'
 import { countRevocations, retryRevocations } from '@/sync/shareRevocation'
 import { deleteAccount } from '@/sync/accountDeletion'
 import { db } from '@/db/db'
@@ -21,6 +21,7 @@ import { countRounds } from '@/db/roundsRepo'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { SpinnerIcon } from '@/components/icons'
 import { DeleteAccountDialog } from './DeleteAccountDialog'
+import { signOutWarning, type SignOutWarning } from './signOutWarning'
 
 const STATUS_TEXT: Record<SyncStatus, string> = {
   'signed-out': 'Sign in to sync across devices',
@@ -46,23 +47,6 @@ function StatusLine() {
       {STATUS_TEXT[status]}
     </p>
   )
-}
-
-function signOutWarning({ unsaved, erases }: SignOutCheck, needsSignIn: boolean) {
-  if (erases) {
-    return {
-      title: 'Sign out and erase every round here?',
-      message:
-        'You asked to delete your account and erase the rounds on this device, and we never heard whether the account was deleted. Signing out erases them now.',
-      confirmLabel: 'Sign out and erase',
-    }
-  }
-  const one = unsaved === 1
-  return {
-    title: 'Sign out and lose changes?',
-    message: `${unsaved} ${one ? 'round has' : 'rounds have'} changes that aren’t saved to your account. Signing out deletes them for good. To save them, ${needsSignIn ? 'sign in again' : 'connect to the internet'} first.`,
-    confirmLabel: 'Sign out anyway',
-  }
 }
 
 export function AccountSection() {
@@ -92,7 +76,7 @@ export function AccountSection() {
     ) ?? 0
   const [deleting, setDeleting] = useState(false)
   const [signingOut, setSigningOut] = useState(false)
-  const [signOutRisk, setSignOutRisk] = useState<SignOutCheck | null>(null)
+  const [warning, setWarning] = useState<SignOutWarning | null>(null)
 
   // Local-only build: no account surface at all.
   if (!isConfigured) return null
@@ -109,8 +93,23 @@ export function AccountSection() {
     try {
       const check = await checkSignOut(account)
       if (!check) return
-      if (check.unsaved > 0 || check.erases) setSignOutRisk(check)
-      else await completeSignOut(account, logout)
+      const cost = signOutWarning(check, needsSignIn)
+      if (cost) setWarning(cost)
+      else await finishSignOut()
+    } finally {
+      setSigningOut(false)
+    }
+  }
+
+  async function finishSignOut() {
+    if (!account) return
+    setWarning(null)
+    setSigningOut(true)
+    try {
+      await completeSignOut(account, logout)
+    } catch (err) {
+      console.error('Sign-out failed', err)
+      setNotice('Signing out didn’t finish. Try again.')
     } finally {
       setSigningOut(false)
     }
@@ -197,16 +196,13 @@ export function AccountSection() {
             {signingOut && <SpinnerIcon className="h-4 w-4" aria-hidden />}
             {signingOut ? 'Signing out…' : 'Sign out'}
           </button>
-          {signOutRisk && account && (
+          {warning && (
             <ConfirmDialog
-              {...signOutWarning(signOutRisk, needsSignIn)}
+              {...warning}
               cancelLabel="Stay signed in"
               destructive
-              onCancel={() => setSignOutRisk(null)}
-              onConfirm={() => {
-                setSignOutRisk(null)
-                void completeSignOut(account, logout)
-              }}
+              onCancel={() => setWarning(null)}
+              onConfirm={() => void finishSignOut()}
             />
           )}
           <button

@@ -8,9 +8,11 @@
  * they finish here without knowing.
  */
 import { requestAccountDeletion } from '@/api/accountApi'
+import { accountReady, forgetSignIn } from '@/db/accountRepo'
 import { db } from '@/db/db'
 import { notifyScoresChanged } from '@/db/scoreRepo'
 import type { Round } from '@/db/types'
+import { hasUnsaved } from '@/domain/sync'
 import { allowSync, forgetAccount, stopSync } from './controller'
 import {
   clearDeletionIntent,
@@ -72,15 +74,15 @@ async function run(account: AccountHandle, choice: LocalRoundsChoice): Promise<D
   const { userId, getToken, endSession } = account
   // A choice still saved means an earlier request may have gone through unheard.
   // Then a refusal now says nothing about that one.
-  const unresolved = readDeletionIntent(userId) !== null
+  const unresolved = (await readDeletionIntent(userId)) !== null
   const unknown = (reason: string): DeletionResult => ({
     ok: false,
     message: `${reason} You asked to delete this account before and we didn’t hear back, so we can’t tell whether it still exists. You can try again, or finish on this device: that signs you out and ${choice === 'keep' ? 'keeps' : 'erases'} the rounds here.`,
     finishHere: () => finishDeletionHere(account, choice),
   })
   /** Only for answers that prove the account is untouched. */
-  const untouched = (message: string): DeletionResult => {
-    clearDeletionIntent()
+  const untouched = async (message: string): Promise<DeletionResult> => {
+    await clearDeletionIntent()
     allowSync(userId)
     return { ok: false, message }
   }
@@ -89,7 +91,7 @@ async function run(account: AccountHandle, choice: LocalRoundsChoice): Promise<D
   await settleSync(SYNC_GRACE_MS)
 
   const token = await getToken().catch(() => null)
-  if (unresolved || token) saveDeletionIntent(userId, choice)
+  if (unresolved || token) await saveDeletionIntent(userId, choice)
   if (!token) {
     if (unresolved) {
       return unknown(isOffline() ? 'You’re offline.' : 'We couldn’t confirm your sign-in.')
@@ -139,9 +141,9 @@ async function run(account: AccountHandle, choice: LocalRoundsChoice): Promise<D
         'Your account is deleted, but this device couldn’t update its saved rounds. Try again to finish.',
     }
   }
+  // From here on a crash is harmless: the disk already says signed out.
   const linksLeft = await retryRevocations().catch(() => countRevocations())
   await endSession()
-  clearDeletionIntent()
   forgetAccount(userId)
   useSyncStore.getState().setNotice(
     [
@@ -184,7 +186,6 @@ export async function finishDeletionHere(
     setNotice(message)
     return { ok: false, message, finishHere: () => finishDeletionHere(account, choice) }
   }
-  clearDeletionIntent()
   forgetAccount(userId)
   setNotice(
     `You’re signed out. ${WHAT_HAPPENED[choice]} We never heard whether your account was deleted, so it may still exist. To be sure, sign in with the same email and delete it again.`,
@@ -197,10 +198,9 @@ export async function finishDeletionHere(
  * one. Returns whether there was.
  */
 export async function settleEarlierDeletion(userId: string): Promise<boolean> {
-  const choice = readDeletionIntent(userId)
+  const choice = await readDeletionIntent(userId)
   if (!choice) return false
   await applyChoice(userId, choice, false)
-  clearDeletionIntent()
   forgetAccount(userId)
   return true
 }
@@ -215,9 +215,10 @@ function isOffline(): boolean {
 }
 
 /**
- * Keep or erase what is on this device. Links come down with an account known to
- * be deleted. Otherwise they stay with the rounds they show, unless those are
- * erased: then nothing else would be left to take them down with.
+ * Keep or erase what is on this device, and forget the sign-in and the choice with
+ * it, all or nothing. Links come down with an account known to be deleted.
+ * Otherwise they stay with the rounds they show, unless those are erased: then
+ * nothing else would be left to take them down with.
  */
 async function applyChoice(
   userId: string,
@@ -227,6 +228,8 @@ async function applyChoice(
   const removed = await db.transaction('rw', [...roundTables(), db.shares, db.profile], async () => {
     if (knownDeleted || choice === 'erase') await queueRevocations()
     await resetSyncState()
+    await forgetSignIn(userId)
+    await clearDeletionIntent()
     if (choice === 'keep') {
       // Not rounds waiting here for some other account (`otherAccounts.ts`).
       return makeLocal(
@@ -258,17 +261,19 @@ async function resetSyncState(): Promise<void> {
 
 /**
  * The account was deleted from another device. Its synced rounds go, exactly as
- * on sign-out (§11.5); rounds with edits it never received exist nowhere else,
+ * on sign-out (§11.5); rounds or edits it never received exist nowhere else,
  * so those stay, as this device's own. Returns how many stayed.
  */
 export async function releaseAccountRounds(userId: string): Promise<number> {
+  await accountReady()
   const { kept, removed } = await db.transaction('rw', roundTables(), async () => {
     const owned = await db.rounds.filter((r) => r.owner === userId).toArray()
-    const unsynced = owned.filter((r) => r.dirty === 1)
-    const clean = owned.filter((r) => r.dirty !== 1).map((r) => r.id)
+    const unsynced = owned.filter(hasUnsaved)
+    const clean = owned.filter((r) => !hasUnsaved(r)).map((r) => r.id)
     const dead = await makeLocal(unsynced)
     await removeRounds(clean)
     await resetSyncState()
+    await forgetSignIn(userId)
     return { kept: unsynced.length - dead.length, removed: [...dead, ...clean] }
   })
   removed.forEach(notifyScoresChanged)
@@ -290,7 +295,7 @@ async function leaveDeletedAccount(account: AccountHandle): Promise<void> {
   if (running) return
   // Deleted from here, but the answer never arrived (or the server had only got
   // part-way): finish the job with the choice made then.
-  const choice = readDeletionIntent(userId)
+  const choice = await readDeletionIntent(userId)
   if (choice) {
     const result = await deleteAccount(account, choice)
     if (!result.ok) useSyncStore.getState().setNotice(result.message)

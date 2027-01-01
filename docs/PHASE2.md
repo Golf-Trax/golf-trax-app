@@ -157,10 +157,12 @@ Add sync bookkeeping without disturbing the existing tables:
     because **Dexie cannot index booleans**; the push query is
     `db.rounds.where('dirty').equals(1)`, so `dirty` is added to the index.
   - `deletedAt?: string` — tombstone.
-  - `owner: 'local' | string` — `'local'` for rounds created before/without
-    sign-in, or the `userId` once the round belongs to an account. This is what
-    makes the logout rule (§11.5) implementable: on logout we clear rounds whose
-    `owner` is a userId and keep `owner === 'local'` rounds.
+  - `owner: 'local' | string` — the `userId` signed in when the round was made,
+    draft or finished, on the phone, from a backup or from a watch. `'local'`
+    means nobody was signed in. This is what makes the logout rule (§11.5)
+    implementable: on logout we clear rounds whose `owner` is a userId and keep
+    `owner === 'local'` rounds. It does **not** say the server has the round;
+    only `version` does (`hasUnsaved` in `src/domain/sync.ts`).
   - `version?: number` / `serverUpdatedAt?: string` — the last server-stamped
     version seen, used for the compare-and-clear in §11.4 and as the LWW input.
   These fields are **not** sent to the UI as round data; they drive the sync
@@ -246,8 +248,8 @@ cross-device recents.)
 First login on a device with existing local rounds:
 
 1. All local (`owner === 'local'`) completed rounds are marked `dirty` and
-   **pushed**; the server stamps them with the new `userId`, and on a successful
-   push the client rewrites their `owner` from `'local'` to the `userId` so they
+   **pushed**; the client rewrites their `owner` from `'local'` to the `userId`
+   just before sending, because a lost reply leaves the server holding them, so they
    are now account-owned (and thus subject to the logout rule, §11.5).
 2. Because ids are UUIDs, merging a device's history into a (possibly non-empty)
    account is collision-free — same-id rounds LWW-reconcile, new ids are added.
@@ -408,8 +410,27 @@ in 2b backfills existing rows to `'local'`). On logout, clear rounds where
 sign-in, account-adopted local rounds have their `owner` rewritten to the
 `userId` (§6.4).
 
-Before clearing, sign-out tries one sync (10 s at most). If rounds still have
-unsaved changes it says how many and lets the user stay signed in.
+**A round belongs to whoever is signed in when it is made**, from that moment, not
+from its first upload. Otherwise one that never uploaded stays `'local'` through
+sign-out and is uploaded as the next person's. A round that arrives from a watch or
+a backup is made when it arrives. A draft begun with nobody signed in stays
+`'local'` until it is finished and pushed.
+
+Who is signed in is the `account` row in IndexedDB (`src/db/accountRepo.ts`), read in
+the transaction that stores the round, so it is right on an offline cold start.
+The tokens, the last account used and an unresolved deletion live beside it. All are
+on disk before the UI says signed in or out, and sign-out removes them in the same
+transaction as the rounds. localStorage did neither: an app killed within seconds of
+signing out came back signed in. What older versions left there is moved once; the
+`signInMoved` row stops a copy that reappears after a kill from being believed.
+
+Rounds that older versions stored as `'local'` while signed in are adopted in that
+move only if dated after the account's last token was issued. Older ones can't be
+told from rounds made before sign-in and stay `'local'`.
+
+Before clearing, sign-out tries to sync (10 s at most). If finished rounds still
+lack an upload, or a round is in progress, it says so and lets the user stay signed
+in. Syncing can't save a round in progress (§11.11); finishing it can.
 
 **Why put the field in 2b, not 2c:** the logout *behavior* is 2c, but the *field*
 must exist in the `version(2)` migration or we pay for a second migration later.

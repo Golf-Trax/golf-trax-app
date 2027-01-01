@@ -15,6 +15,7 @@
  * revoke them all. So only one refresh is ever in progress, and its result is
  * stored before anyone sees it.
  */
+import { forgetSignIn, loadSession, renewSession, saveSession } from '@/db/accountRepo'
 import { nativeFetch } from '@/native/http'
 import type { SyncConfig } from './authConfig'
 
@@ -33,7 +34,6 @@ export interface Session {
 /** An error whose message is fit to show the user. */
 export class SignInError extends Error {}
 
-const STORAGE_KEY = 'golftrax.auth.session'
 const SCOPE = 'openid profile email offline_access'
 const OTP_GRANT = 'http://auth0.com/oauth/grant-type/passwordless/otp'
 /** Renew early, so a token can't expire on its way to the server. */
@@ -41,6 +41,7 @@ const EXPIRY_SKEW_MS = 60_000
 
 const UNREACHABLE = 'Couldn’t reach the sign-in service. Check your connection and try again.'
 const UNAVAILABLE = 'Sign-in isn’t working right now. Please try again later.'
+const NOT_SAVED = 'Couldn’t save your sign-in on this device. Please try again.'
 const TOO_MANY = 'Too many attempts. Wait a few minutes, then try again.'
 
 interface TokenResponse {
@@ -61,9 +62,9 @@ export function decodeJwt(token: string): Record<string, unknown> {
   }
 }
 
-function load(): Session | null {
+async function load(): Promise<Session | null> {
   try {
-    const s = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null') as Session | null
+    const s = JSON.parse((await loadSession()) ?? 'null') as Session | null
     return typeof s?.accessToken === 'string' &&
       typeof s.expiresAt === 'number' &&
       typeof s.userId === 'string'
@@ -71,15 +72,6 @@ function load(): Session | null {
       : null
   } catch {
     return null
-  }
-}
-
-function store(session: Session | null): void {
-  try {
-    if (session) localStorage.setItem(STORAGE_KEY, JSON.stringify(session))
-    else localStorage.removeItem(STORAGE_KEY)
-  } catch {
-    // Unsaved, it lasts until the app closes.
   }
 }
 
@@ -106,14 +98,31 @@ export function createPasswordlessClient(
    */
   onAccountReplaced: (previousUserId: string) => Promise<unknown>,
 ) {
-  let session = load()
+  let session: Session | null | undefined
   let refreshing: Promise<string | null> | null = null
   const listeners = new Set<() => void>()
 
-  function setSession(next: Session | null): void {
+  /** Show `next`. Always after it is on disk, so what is shown survives a crash. */
+  function publish(next: Session | null): void {
     session = next
-    store(next)
     listeners.forEach((fn) => fn())
+  }
+
+  const loaded = load().then((saved) => {
+    if (session === undefined) publish(saved)
+  })
+
+  /**
+   * Save and show a changed version of `from`. Returns false, having done neither,
+   * if that sign-in has ended meanwhile.
+   */
+  async function replace(from: Session, next: Session): Promise<boolean> {
+    if (session !== from) return false
+    // If it can't be saved, the new token is still the only one that works.
+    const held = await renewSession(from.userId, JSON.stringify(next)).catch(() => true)
+    if (!held || session !== from) return false
+    publish(next)
+    return true
   }
 
   function post(path: string, body: Record<string, unknown>): Promise<Response> {
@@ -149,31 +158,31 @@ export function createPasswordlessClient(
     }
     const body = await readJson(res)
 
-    if (session !== from) {
-      // Signed out (or in again) meanwhile: this answer must not bring the old
-      // session back, and nobody will ever use the token it carries.
-      if (isTokenResponse(body)) revoke(body.refresh_token)
-      return null
-    }
     if (res.ok && isTokenResponse(body)) {
-      setSession({
+      const renewed = await replace(from, {
         ...from,
         accessToken: body.access_token,
         refreshToken: body.refresh_token ?? from.refreshToken,
         expiresAt: Date.now() + body.expires_in * 1000,
       })
-      return body.access_token
+      if (renewed) return body.access_token
+      // Signed out (or in again) meanwhile: this answer must not bring the old
+      // session back, and nobody will ever use the token it carries.
+      revoke(body.refresh_token)
+      return null
     }
     // Only Auth0 saying the token itself is dead is final. Rate limits, outages
     // and misconfiguration pass, and giving up on those would sign people out.
     if (body?.error === 'invalid_grant') {
-      setSession({ ...from, accessToken: '', refreshToken: null, needsSignIn: true })
+      await replace(from, { ...from, accessToken: '', refreshToken: null, needsSignIn: true })
     }
     return null
   }
 
   return {
+    /** Undefined until the saved session has been read. */
     getSession: () => session,
+    loaded,
 
     subscribe(fn: () => void): () => void {
       listeners.add(fn)
@@ -182,12 +191,13 @@ export function createPasswordlessClient(
 
     /** A usable access token, or null (offline, or signed out). Never rejects. */
     async getToken(): Promise<string | null> {
+      await loaded
       const current = session
       if (!current || current.needsSignIn) return null
       if (Date.now() < current.expiresAt - EXPIRY_SKEW_MS) return current.accessToken
       if (!current.refreshToken) {
         // `offline_access` wasn't granted, so nothing can renew this.
-        setSession({ ...current, accessToken: '', needsSignIn: true })
+        await replace(current, { ...current, accessToken: '', needsSignIn: true })
         return null
       }
       if (!refreshing) {
@@ -249,6 +259,7 @@ export function createPasswordlessClient(
         email: typeof claims.email === 'string' ? claims.email : email,
       }
 
+      await loaded
       const previous = session
       if (previous && previous.userId !== next.userId) {
         // Someone else's account would inherit this one's rounds. Signing out
@@ -261,14 +272,22 @@ export function createPasswordlessClient(
         }
         await onAccountReplaced(previous.userId)
       }
-      setSession(next)
+      try {
+        await saveSession({ userId: next.userId, email: next.email }, JSON.stringify(next))
+      } catch {
+        revoke(next.refreshToken)
+        throw new SignInError(NOT_SAVED)
+      }
+      publish(next)
     },
 
-    /** Sign out here and, if online, at Auth0. Takes effect immediately. */
-    signOut(): void {
+    /** Sign out here and, if online, at Auth0. Resolves once it is on disk. */
+    async signOut(): Promise<void> {
+      await loaded
       const ended = session
+      if (ended) await forgetSignIn(ended.userId)
       refreshing = null
-      setSession(null)
+      publish(null)
       revoke(ended?.refreshToken)
     },
   }

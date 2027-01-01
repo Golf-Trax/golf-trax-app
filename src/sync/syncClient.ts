@@ -11,6 +11,7 @@
 import { db } from '@/db/db'
 import type { Round } from '@/db/types'
 import {
+  hasUnsaved,
   pushableRounds,
   reconcilePushAck,
   toSyncPayload,
@@ -20,6 +21,7 @@ import {
   type SyncRound,
 } from '@/domain/sync'
 import { authHeaders, saysAccountDeleted } from '@/api/accountApi'
+import { accountReady, forgetSignIn } from '@/db/accountRepo'
 import {
   forgetScores,
   notifyScoresChanged,
@@ -83,6 +85,12 @@ async function pushChanges(token: string, userId: string, signal: AbortSignal): 
   // Another account's unsaved rounds can be here (see `otherAccounts.ts`). They
   // are not this one's to upload.
   const pushable = pushableRounds(dirty).filter((r) => !isAccountOwned(r) || r.owner === userId)
+  // Adopted before it is sent, not when the answer comes: if that is lost, the
+  // account may have the round, and nobody else may be given it (§11.5).
+  await db.transaction('rw', db.rounds, async () => {
+    throwIfCancelled(signal)
+    for (const r of pushable) if (!isAccountOwned(r)) await db.rounds.update(r.id, { owner: userId })
+  })
   for (let i = 0; i < pushable.length; i += SYNC_PAGE_LIMIT) {
     const page = pushable.slice(i, i + SYNC_PAGE_LIMIT)
     // Snapshot the compare-and-clear keys at send time (§11.4).
@@ -149,11 +157,11 @@ async function pullChanges(
 
     if (data.resync) {
       // Cursor older than the tombstone TTL (§11.3): drop this account's synced
-      // rounds and restart from 0. Local-only rounds are preserved, and so are
-      // edits the server hasn't taken: the pull from 0 merges them.
+      // rounds and restart from 0. Local-only rounds are preserved, and so is
+      // whatever the server doesn't have: the pull from 0 merges it.
       await db.transaction('rw', db.rounds, db.syncState, async () => {
         throwIfCancelled(signal)
-        await db.rounds.filter((r) => r.owner === userId && r.dirty !== 1).delete()
+        await db.rounds.filter((r) => r.owner === userId && !hasUnsaved(r)).delete()
         await db.syncState.put({ id: 'sync', userId, lastPulledTs: 0 })
       })
       return pullChanges(token, userId, signal, seen) // restart the run from the reset cursor
@@ -203,23 +211,28 @@ export async function reapTombstones(nowMs = Date.now()): Promise<void> {
 /**
  * Logout data rule (PHASE2.md §11.5). Clear every account-owned round (owner is
  * a userId) and reset the cursor; keep `owner === 'local'` rounds. This is what
- * makes sign-out safe on a shared device — one account's synced rounds never
- * linger into another's session — and is safe because those rounds live on the
- * server and re-pull on next sign-in.
+ * makes sign-out safe on a shared device: one account's rounds never linger into
+ * another's session. Those the server has re-pull on next sign-in.
+ *
+ * The sign-in goes in the same transaction, so an app killed at any moment comes
+ * back either signed in with its rounds or signed out without them.
  *
  * Their score logs go too, and each is marked `cleared`, or a watch still holding
  * one would hand it back to whoever uses the phone next (docs/MOBILE.md §5).
  *
- * Edits the server never got are lost here, so the UI goes through `signOut.ts`,
- * which tries to send them and asks first.
+ * Rounds and edits the server never got are lost here, so the UI goes through
+ * `signOut.ts`, which tries to send them and asks first.
  */
 export async function clearAccountRounds(): Promise<void> {
   cancelSync()
+  await accountReady()
   const cleared = await db.transaction('rw', roundTables(), async () => {
-    const ids = await db.rounds.filter(isAccountOwned).primaryKeys()
+    const owned = await db.rounds.filter(isAccountOwned).toArray()
+    const ids = owned.map((r) => r.id)
     await db.rounds.bulkDelete(ids)
-    for (const id of ids) await setScoresAside(id)
+    for (const r of owned) await setScoresAside(r.id, r.owner as string)
     await db.syncState.put({ id: 'sync', userId: null, lastPulledTs: 0 })
+    await forgetSignIn()
     return ids
   })
   // One may have started while the transaction ran.
@@ -227,7 +240,7 @@ export async function clearAccountRounds(): Promise<void> {
   cleared.forEach(notifyScoresChanged)
 }
 
-/** As it would be had it never synced: this device's own, known to no server. */
+/** As it would be had it been made with nobody signed in, and known to no server. */
 export function asLocal(round: Round): Round {
   const next: Round = { ...round, owner: 'local', dirty: 1 }
   delete next.version
@@ -235,7 +248,10 @@ export function asLocal(round: Round): Round {
   return next
 }
 
-/** Whether a round belongs to an account (§11.5), as opposed to this device. */
+/**
+ * Whether a round belongs to an account (§11.5), as opposed to this device. That
+ * is not whether the server has it: see `hasUnsaved`.
+ */
 export function isAccountOwned(r: Round): boolean {
   return typeof r.owner === 'string' && r.owner !== 'local'
 }
@@ -279,9 +295,9 @@ async function reclaimMissing(
   return db.transaction('rw', db.rounds, async () => {
     throwIfCancelled(signal)
     const missing = await db.rounds
-      .filter((r) => r.owner === userId && r.dirty !== 1 && !r.deletedAt && !seen.has(r.id))
+      .filter((r) => r.owner === userId && !hasUnsaved(r) && !r.deletedAt && !seen.has(r.id))
       .toArray()
-    await db.rounds.bulkPut(missing.map(asLocal))
+    await db.rounds.bulkPut(missing.map((r) => ({ ...asLocal(r), owner: userId })))
     return missing.length
   })
 }
@@ -316,7 +332,7 @@ async function runSync(
     // Signed in again after asking to delete this account and never hearing back.
     // If it was deleted, this is a new, empty one under the same id, and rounds
     // marked as saved to it are not. So look at everything it has, once.
-    const doubted = readDeletionIntent(userId) === 'keep'
+    const doubted = (await readDeletionIntent(userId)) === 'keep'
     if (doubted) await db.syncState.put({ id: 'sync', userId, lastPulledTs: 0 })
     const seen = new Set<string>()
 
@@ -328,7 +344,7 @@ async function runSync(
     if (more) await pushChanges(token, userId, signal)
     await reapTombstones()
     if (signal.aborted) return 'paused'
-    clearDeletionIntent()
+    await clearDeletionIntent()
     store.markSynced(Date.now())
     return 'synced'
   } catch (err) {

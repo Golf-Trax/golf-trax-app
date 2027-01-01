@@ -7,41 +7,43 @@
  * It is cleared by any answer that proves nothing was deleted, and by a successful
  * sync, so while one is saved the account may or may not exist.
  */
+import { DELETION, accountReady } from '@/db/accountRepo'
+import { db } from '@/db/db'
+
 export type LocalRoundsChoice = 'keep' | 'erase'
 
-const KEY = 'golftrax.accountDeletion'
-
-export function saveDeletionIntent(userId: string, choice: LocalRoundsChoice): void {
-  try {
-    localStorage.setItem(KEY, JSON.stringify({ userId, choice }))
-  } catch {
-    // Best effort: without it a lost answer falls back to the 410 rule.
-  }
+/** Resolves once it is on disk, which must be before the server is asked. */
+export async function saveDeletionIntent(userId: string, choice: LocalRoundsChoice): Promise<void> {
+  await accountReady()
+  await db.linkState.put({
+    id: DELETION,
+    value: JSON.stringify({ userId, choice }),
+    at: Date.now(),
+  })
 }
 
-function read(): { userId?: string; choice?: string } | null {
+async function read(): Promise<{ userId?: string; choice?: string } | null> {
+  await accountReady()
   try {
-    return JSON.parse(localStorage.getItem(KEY) ?? 'null') as ReturnType<typeof read>
+    const row = await db.linkState.get(DELETION)
+    return JSON.parse(row?.value ?? 'null') as { userId?: string; choice?: string } | null
   } catch {
     return null
   }
 }
 
-export function readDeletionIntent(userId: string): LocalRoundsChoice | null {
-  const saved = read()
+export async function readDeletionIntent(userId: string): Promise<LocalRoundsChoice | null> {
+  const saved = await read()
   if (saved?.userId !== userId) return null
   return saved.choice === 'keep' || saved.choice === 'erase' ? saved.choice : null
 }
 
 /** The account a saved choice is for, if there is one. */
-export function deletionIntentOwner(): string | null {
-  return read()?.userId ?? null
+export async function deletionIntentOwner(): Promise<string | null> {
+  return (await read())?.userId ?? null
 }
 
-export function clearDeletionIntent(): void {
-  try {
-    localStorage.removeItem(KEY)
-  } catch {
-    // Nothing stored, or nothing we can do.
-  }
+/** Usable inside a transaction over `linkState`. */
+export async function clearDeletionIntent(): Promise<void> {
+  if (await db.linkState.get(DELETION)) await db.linkState.delete(DELETION)
 }

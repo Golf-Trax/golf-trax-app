@@ -14,7 +14,8 @@ export interface AuthValue {
   userId: string | null
   email: string | null
   login: () => void
-  logout: () => void
+  /** Resolves once this device has let go of the sign-in. May then leave the page. */
+  logout: () => Promise<void>
   /**
    * Forget the sign-in on this device without leaving the page, for an account
    * that no longer exists. Unlike {@link logout} it clears no rounds and (in a
@@ -39,7 +40,7 @@ export const INERT: AuthValue = {
   userId: null,
   email: null,
   login: () => {},
-  logout: () => {},
+  logout: async () => {},
   endSession: async () => {},
   needsSignIn: false,
   getToken: async () => null,

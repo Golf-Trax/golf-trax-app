@@ -123,7 +123,7 @@ describe('deleteAccount', () => {
     expect(await db.syncState.get('sync')).toMatchObject({ userId: null, lastPulledTs: 0 })
     expect(await db.shares.count()).toBe(0)
     expect(endSession).toHaveBeenCalledOnce()
-    expect(readDeletionIntent(USER)).toBeNull()
+    expect(await readDeletionIntent(USER)).toBeNull()
     expect(useSyncStore.getState().notice).toMatch(/has been deleted.*still here/)
   })
 
@@ -151,7 +151,7 @@ describe('deleteAccount', () => {
     // Links still work, and only an answer we lack leaves the choice waiting.
     expect(calls).toEqual(['DELETE /api/account'])
     expect(await db.shares.count()).toBe(2)
-    expect(readDeletionIntent(USER)).toBe(syncResumes ? null : 'erase')
+    expect(await readDeletionIntent(USER)).toBe(syncResumes ? null : 'erase')
 
     calls = []
     setSyncContext(account.getToken, USER)
@@ -244,7 +244,7 @@ describe('an account deleted elsewhere', () => {
   })
 
   it('finishes a deletion begun here with the choice made then', async () => {
-    saveDeletionIntent(USER, 'keep')
+    await saveDeletionIntent(USER, 'keep')
     await handleAccountDeleted(account)
     expect(calls).toContain('DELETE /api/account')
     expect(await db.rounds.get('synced')).toMatchObject({ owner: 'local' })
@@ -257,9 +257,9 @@ describe('an account deleted elsewhere', () => {
 })
 
 it('forgets an old deletion choice once a sync shows the account is alive', async () => {
-  saveDeletionIntent(USER, 'erase')
+  await saveDeletionIntent(USER, 'erase')
   expect(await sync(account.getToken, USER)).toBe('synced')
-  expect(readDeletionIntent(USER)).toBeNull()
+  expect(await readDeletionIntent(USER)).toBeNull()
 })
 
 it('a sync caught by sign-out stores nothing afterwards', async () => {
@@ -292,7 +292,7 @@ describe('when the answer to a deletion never arrived', () => {
     expect(await ids()).toContain(`synced:${USER}`)
     expect(await result.finishHere?.()).toEqual({ ok: true })
     expect(await ids()).toEqual(ALL_LOCAL)
-    expect(readDeletionIntent(USER)).toBeNull()
+    expect(await readDeletionIntent(USER)).toBeNull()
     expect(endSession).toHaveBeenCalledOnce()
     expect(useSyncStore.getState().notice).toMatch(/may still exist/)
     expect(await db.shares.count()).toBe(2) // not known deleted, so links stay
@@ -305,13 +305,13 @@ describe('when the answer to a deletion never arrived', () => {
     if (result.ok) throw new Error('should fail')
     expect(result.message).toMatch(/can’t tell whether/)
     expect(result.finishHere).toBeDefined()
-    expect(readDeletionIntent(USER)).toBe('erase') // the latest choice
+    expect(await readDeletionIntent(USER)).toBe('erase') // the latest choice
   })
 
   it('signing in to the account’s replacement keeps every round', async () => {
     await settleReplacedAccount(USER)
     expect(await ids()).toEqual(ALL_LOCAL)
-    expect(readDeletionIntent(USER)).toBeNull()
+    expect(await readDeletionIntent(USER)).toBeNull()
   })
 
   it('so does a browser redirect that comes back as someone else', async () => {
@@ -322,16 +322,16 @@ describe('when the answer to a deletion never arrived', () => {
   it('signing out keeps every round, with no warning', async () => {
     token = null
     const logout = vi.fn()
-    expect(await checkSignOut(account)).toEqual({ unsaved: 0, erases: false })
+    expect(await checkSignOut(account)).toEqual({ unsaved: 0, inProgress: 0, erases: false })
     await completeSignOut(account, logout)
     expect(await ids()).toEqual(ALL_LOCAL)
     expect(endSession).toHaveBeenCalledOnce()
   })
 
   it('signing out erases if that was the choice, after saying so', async () => {
-    saveDeletionIntent(USER, 'erase')
+    await saveDeletionIntent(USER, 'erase')
     token = null
-    expect(await checkSignOut(account)).toEqual({ unsaved: 0, erases: true })
+    expect(await checkSignOut(account)).toEqual({ unsaved: 0, inProgress: 0, erases: true })
     await completeSignOut(account, vi.fn())
     expect(await ids()).toEqual([])
     expect(await countRevocations()).toBe(2)
@@ -363,12 +363,12 @@ describe('signing out', () => {
       Response.json({
         results: ['edited', 'tombstone'].map((id) => ({ id, accepted: true, version: 4 })),
       })
-    expect(await checkSignOut(account)).toEqual({ unsaved: 0, erases: false })
+    expect(await checkSignOut(account)).toEqual({ unsaved: 0, inProgress: 0, erases: false })
   })
 
   it('warns when it can’t save; going ahead still clears the account’s rounds', async () => {
     token = null
-    expect(await checkSignOut(account)).toEqual({ unsaved: 2, erases: false })
+    expect(await checkSignOut(account)).toEqual({ unsaved: 2, inProgress: 0, erases: false })
     expect(await db.rounds.count()).toBe(5)
     const logout = vi.fn()
     await completeSignOut(account, logout)
@@ -385,7 +385,7 @@ describe('signing out', () => {
       void checkSignOut(account).then((c) => (check = c))
       await vi.waitFor(async () => {
         await vi.advanceTimersByTimeAsync(10_000)
-        expect(check).toEqual({ unsaved: 2, erases: false })
+        expect(check).toEqual({ unsaved: 2, inProgress: 0, erases: false })
       })
     } finally {
       vi.useRealTimers()

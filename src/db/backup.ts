@@ -6,17 +6,26 @@
  * `@/domain/backup` (pure + unit-tested); this file only touches Dexie.
  */
 import { db } from './db'
+import { accountReady, newRoundOwner } from './accountRepo'
+import type { Round } from './types'
 import {
   type Backup,
   type BackupData,
   buildBackup,
 } from '@/domain/backup'
 
+/** Whether a round is waiting here for an account other than `owner` (`otherAccounts.ts`). */
+function isOthers(r: Round, owner: string): boolean {
+  return owner !== 'local' && !!r.owner && r.owner !== 'local' && r.owner !== owner
+}
+
 /** Read all tables and wrap them in a versioned, downloadable backup envelope. */
 export async function exportBackup(): Promise<Backup> {
+  await accountReady()
+  const owner = await newRoundOwner()
   const [courses, rounds, profile] = await Promise.all([
     db.courses.toArray(),
-    db.rounds.toArray(),
+    db.rounds.filter((r) => !isOthers(r, owner)).toArray(),
     db.profile.get('profile'),
   ])
   const data: BackupData = { courses, rounds, profile: profile ?? null }
@@ -31,6 +40,22 @@ export interface ImportResult {
 }
 
 /**
+ * A round from a file, as the property of whoever is signed in now. Only if the
+ * file says the same account owned it does its version mean anything: otherwise
+ * this account's server has never seen the round, and must be sent it. Null for a
+ * delete meant for some other account.
+ */
+function claim(r: Round, owner: string): Round | null {
+  const from = r.owner ?? 'local'
+  if (from === owner && (owner === 'local' || r.version !== undefined)) return r
+  if (r.deletedAt) return null
+  const claimed: Round = { ...r, owner, dirty: 1 }
+  delete claimed.version
+  delete claimed.serverUpdatedAt
+  return claimed
+}
+
+/**
  * Merge a validated backup into the local store. Existing records with the same
  * key are overwritten (bulkPut); records only present locally are left intact,
  * so importing a backup restores lost data without deleting anything the user
@@ -38,13 +63,20 @@ export interface ImportResult {
  * back cleanly rather than leaving a half-restored store.
  */
 export async function importBackup(data: BackupData): Promise<ImportResult> {
-  return db.transaction('rw', db.courses, db.rounds, db.profile, async () => {
+  await accountReady()
+  return db.transaction('rw', db.courses, db.rounds, db.profile, db.linkState, async () => {
+    const owner = await newRoundOwner()
+    const waiting = new Set(await db.rounds.filter((r) => isOthers(r, owner)).primaryKeys())
+    const rounds = data.rounds
+      .filter((r) => !waiting.has(r.id))
+      .map((r) => claim(r, owner))
+      .filter((r): r is Round => r !== null)
     if (data.courses.length) await db.courses.bulkPut(data.courses)
-    if (data.rounds.length) await db.rounds.bulkPut(data.rounds)
+    if (rounds.length) await db.rounds.bulkPut(rounds)
     if (data.profile) await db.profile.put(data.profile)
     return {
       courses: data.courses.length,
-      rounds: data.rounds.length,
+      rounds: rounds.length,
       profile: Boolean(data.profile),
     }
   })

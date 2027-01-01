@@ -3,6 +3,7 @@
  * derived totals in sync on write.
  */
 import { db } from './db'
+import { accountReady, newRoundOwner } from './accountRepo'
 import { markCoursePlayed } from './coursesRepo'
 import type { Gender, HoleEntry, Round, RoundLength } from './types'
 import type { ApiCourse } from '@/api/types'
@@ -34,7 +35,7 @@ export async function createDraftRound(
 
   const now = new Date().toISOString()
   const totals = computeTotals(holes)
-  const round: Round = {
+  const draft: Omit<Round, 'owner'> = {
     id: crypto.randomUUID(),
     courseId: course.id,
     courseName: formatCourseName(course),
@@ -50,11 +51,15 @@ export async function createDraftRound(
     updatedAt: now,
     // Phase 2 sync bookkeeping. `dirty = 1` on every write (§5.2); the push
     // additionally filters to completed rounds (§11.11), so a dirty draft is
-    // never actually pushed. `owner = 'local'` until an account adopts it.
+    // never actually pushed.
     dirty: 1,
-    owner: 'local',
   }
-  await db.rounds.add(round)
+  await accountReady()
+  const round = await db.transaction('rw', db.rounds, db.linkState, async () => {
+    const owned: Round = { ...draft, owner: await newRoundOwner() }
+    await db.rounds.add(owned)
+    return owned
+  })
   notifyScoresChanged(round.id)
   return round
 }
@@ -121,7 +126,7 @@ export async function finalizeRound(id: string): Promise<void> {
 }
 
 /**
- * Delete a round. A round that has ever been synced (or is account-owned) is
+ * Delete a round. A round that has been synced, or may have been, is
  * **soft-deleted** — a tombstone (`deletedAt` + `dirty`) that propagates the
  * delete to other devices (PHASE2.md §5.2). The tombstone is hidden from all
  * reads and retained locally until it is reaped after the 90-day TTL once it
@@ -129,14 +134,17 @@ export async function finalizeRound(id: string): Promise<void> {
  * server's own TTL GC (§11.3). A never-synced, local-only round has nothing to
  * propagate to, so it is hard-deleted immediately — preserving the MVP's
  * behavior for the pure-local user and avoiding a tombstone that would linger
- * with no account to sync (and reap) it away.
+ * with no account to sync (and reap) it away. So is any draft: drafts are never
+ * pushed. An account's finished round without a version is not so certain, as the
+ * server's answer to its first push may have been lost, so it leaves a tombstone.
  */
 export async function deleteRound(id: string): Promise<void> {
   const deleted = await db.transaction('rw', db.rounds, db.scoreOps, db.linkState, async () => {
     const round = await db.rounds.get(id)
     if (!round) return false
     const neverSynced =
-      round.version === undefined && (round.owner === undefined || round.owner === 'local')
+      round.version === undefined &&
+      (round.status === 'draft' || round.owner === undefined || round.owner === 'local')
     if (neverSynced) await db.rounds.delete(id)
     else await db.rounds.update(id, { deletedAt: new Date().toISOString(), dirty: 1 })
     await forgetScores(id)

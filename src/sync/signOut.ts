@@ -8,29 +8,40 @@ import {
   handleAccountDeleted,
   type AccountHandle,
 } from './accountDeletion'
-import { isSyncStopped } from './controller'
+import { allowSync, forgetAccount, isSyncStopped, stopSync } from './controller'
 import { readDeletionIntent } from './deletionIntent'
-import { forgetLastAccount } from './otherAccounts'
+import { hasUnsaved, pushableRounds, versionOf } from '@/domain/sync'
 import { clearAccountRounds, isAccountOwned, sync, type GetToken } from './syncClient'
 import type { SyncStatus } from './syncStore'
 
 const SYNC_BUDGET_MS = 10_000
 
 export interface SignOutCheck {
-  /** Rounds with changes that signing out would lose. */
+  /** Finished rounds, wholly or partly missing from the cloud, that would be lost. */
   unsaved: number
+  /** Rounds still being played, which would be lost. Syncing can't save these. */
+  inProgress: number
   /** Signing out will erase every round here, as chosen in a deletion whose outcome is unknown. */
   erases: boolean
 }
 
-function countUnsaved(): Promise<number> {
-  return db.rounds.filter((r) => isAccountOwned(r) && r.dirty === 1).count()
+async function atRisk(): Promise<{ unsaved: number; inProgress: number }> {
+  const rounds = await db.rounds.filter((r) => isAccountOwned(r) && hasUnsaved(r)).toArray()
+  // The deletion of a round the server never had loses nothing.
+  const real = rounds.filter((r) => !r.deletedAt || versionOf(r) > 0)
+  const inProgress = real.filter((r) => r.status === 'draft').length
+  return { unsaved: real.length - inProgress, inProgress }
+}
+
+/** Whether a sync would upload anything, including rounds no account has adopted yet. */
+async function canSave(): Promise<boolean> {
+  return pushableRounds(await db.rounds.where('dirty').equals(1).toArray()).length > 0
 }
 
 /** A sync already running when asked may have started before the latest score. */
 async function saveAll(getToken: GetToken, userId: string): Promise<SyncStatus> {
   const status = await sync(getToken, userId)
-  return status === 'synced' && (await countUnsaved()) > 0 ? sync(getToken, userId) : status
+  return status === 'synced' && (await canSave()) ? sync(getToken, userId) : status
 }
 
 /**
@@ -41,7 +52,7 @@ export async function checkSignOut(account: AccountHandle): Promise<SignOutCheck
   const { userId, getToken } = account
   const unsettled = () => readDeletionIntent(userId)
   const offline = typeof navigator !== 'undefined' && navigator.onLine === false
-  if (!offline && !isSyncStopped(userId) && (unsettled() || (await countUnsaved()) > 0)) {
+  if (!offline && !isSyncStopped(userId) && ((await unsettled()) || (await canSave()))) {
     let timer: ReturnType<typeof setTimeout> | undefined
     const status = await Promise.race([
       saveAll(getToken, userId),
@@ -53,19 +64,34 @@ export async function checkSignOut(account: AccountHandle): Promise<SignOutCheck
       return null
     }
   }
-  const choice = unsettled()
-  if (choice) return { unsaved: 0, erases: choice === 'erase' }
-  return { unsaved: await countUnsaved(), erases: false }
+  const choice = await unsettled()
+  if (choice) return { unsaved: 0, inProgress: 0, erases: choice === 'erase' }
+  return { ...(await atRisk()), erases: false }
 }
 
-/** Sign out, whatever {@link checkSignOut} found. */
-export async function completeSignOut(account: AccountHandle, logout: () => void): Promise<void> {
-  const choice = readDeletionIntent(account.userId)
+/**
+ * Sign out, whatever {@link checkSignOut} found. The rounds and the sign-in are off
+ * the disk before `logout` changes anything on screen. Rejects, still signed in, if
+ * that fails.
+ */
+export async function completeSignOut(
+  account: AccountHandle,
+  logout: () => void | Promise<void>,
+): Promise<void> {
+  const { userId } = account
+  const choice = await readDeletionIntent(userId)
   if (choice) {
     await finishDeletionHere(account, choice)
-  } else {
-    await clearAccountRounds()
-    logout()
+    return
   }
-  forgetLastAccount()
+  // Or one could start before `logout` is done, and pull the rounds back.
+  stopSync(userId)
+  try {
+    await clearAccountRounds()
+  } catch (err) {
+    allowSync(userId)
+    throw err
+  }
+  await logout()
+  forgetAccount(userId)
 }

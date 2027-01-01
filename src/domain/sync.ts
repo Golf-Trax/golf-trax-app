@@ -43,6 +43,15 @@ export function versionOf(r: Versioned | null | undefined): number {
   return r && Number.isFinite(r.version) ? (r.version as number) : 0
 }
 
+/**
+ * Whether this device holds something of the round the server doesn't: an edit not
+ * yet pushed, or the whole round, if the server never stored it. Ownership says
+ * nothing about this (§11.5).
+ */
+export function hasUnsaved(r: Round): boolean {
+  return r.dirty === 1 || versionOf(r) === 0
+}
+
 function isTombstone(r: Versioned | null | undefined): boolean {
   return !!(r && r.deletedAt)
 }

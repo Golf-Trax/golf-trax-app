@@ -4,6 +4,7 @@
  * they produce together, reading the card fresh so that two writers can never
  * overwrite each other's holes (docs/MOBILE.md).
  */
+import { accountReady, newRoundOwner } from './accountRepo'
 import { db } from './db'
 import type { HoleEntry, Round } from './types'
 import {
@@ -193,13 +194,17 @@ export interface ReceiveResult {
 /** Merge logs into the store, creating rounds this phone doesn't know. */
 export async function mergeRounds(rounds: LinkRound[], now = Date.now()): Promise<ReceiveResult> {
   const out: ReceiveResult = { changed: [], finished: [] }
+  await accountReady()
   await transact(async () => {
     const ctx = await opContext(now)
+    const owner = await newRoundOwner()
     for (const { seed, ops } of rounds) {
       if (!(await db.rounds.get(seed.id))) {
         if (await db.linkState.get(`gone:${seed.id}`)) continue
-        if (await db.linkState.get(`cleared:${seed.id}`)) continue
-        await db.rounds.add(roundFromSeed(seed, new Date(now).toISOString()))
+        const cleared = await db.linkState.get(`cleared:${seed.id}`)
+        if (cleared && cleared.value !== owner) continue
+        if (cleared) await db.linkState.delete(cleared.id)
+        await db.rounds.add({ ...roundFromSeed(seed, new Date(now).toISOString()), owner })
         out.changed.push(seed.id)
       }
       const held = await loadExplained(seed.id, ctx)
@@ -226,7 +231,9 @@ export async function mergeRounds(rounds: LinkRound[], now = Date.now()): Promis
 export async function receiveWatchMessage(text: string, now = Date.now()): Promise<ReceiveResult> {
   const message = parseMessage(text)
   if (message === 'newer') {
-    await db.linkState.put({ id: `inbox:${randomHex(8)}`, value: text, at: now })
+    await accountReady()
+    const owner = await newRoundOwner()
+    await db.linkState.put({ id: `inbox:${randomHex(8)}`, value: text, at: now, owner })
     return { changed: [], finished: [] }
   }
   if (!message || message.kind !== 'watch') return { changed: [], finished: [] }
@@ -235,8 +242,12 @@ export async function receiveWatchMessage(text: string, now = Date.now()): Promi
 
 /** After an app update: read any messages an older build had to put aside. */
 export async function retryKeptMessages(now = Date.now()): Promise<void> {
+  await accountReady()
+  const owner = await newRoundOwner()
   const kept = await db.linkState.where('id').startsWith('inbox:').toArray()
   for (const row of kept) {
+    // From before this person signed in: not theirs to have. It waits.
+    if (row.owner && row.owner !== 'local' && row.owner !== owner) continue
     if (parseMessage(row.value) === 'newer') continue
     await receiveWatchMessage(row.value, now)
     await db.linkState.delete(row.id)
@@ -250,13 +261,17 @@ export async function forgetScores(roundId: string, now = Date.now()): Promise<v
 }
 
 /**
- * Clear a round's log because its owner signed out. Until the round is pulled
- * back a watch can't hand it to whoever uses the phone next, but unlike a delete
- * the watch isn't told: it may hold scores this phone never got, and keeps them.
+ * Clear a round's log because its owner signed out. Until they are back a watch
+ * can't hand it to whoever uses the phone next, but unlike a delete the watch
+ * isn't told: it may hold scores this phone never got, and keeps them.
  */
-export async function setScoresAside(roundId: string, now = Date.now()): Promise<void> {
+export async function setScoresAside(
+  roundId: string,
+  owner: string,
+  now = Date.now(),
+): Promise<void> {
   await db.scoreOps.where('round').equals(roundId).delete()
-  await db.linkState.put({ id: `cleared:${roundId}`, value: roundId, at: now })
+  await db.linkState.put({ id: `cleared:${roundId}`, value: owner, at: now })
 }
 
 /**

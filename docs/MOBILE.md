@@ -147,8 +147,10 @@ a phone that lost it. Unknown `v` → ignore the whole message and keep it.
   Receiving a deleted one does nothing.
 - Signing out clears the account's rounds but does **not** list them in `gone`: the
   watch may hold scores the phone never got. The phone marks each `cleared:<id>`, so
-  the watch can't re-create it for whoever uses the phone next. Pulling the round
-  again, when its owner is back, removes the mark and the watch's scores merge in.
+  the watch can't re-create it for whoever uses the phone next. Once its owner is
+  back, pulling the round or hearing of it from the watch removes the mark and the
+  watch's scores merge in. A round new to the phone belongs to whoever is signed in
+  on the phone when it arrives; the watch doesn't know about accounts.
 
 iOS: `updateApplicationContext` (+ `sendMessage` when reachable, `transferFile`
 over 50 KB). A failed send is retried after 5, 30, 120 and 600 seconds, then at the
@@ -212,6 +214,17 @@ finish = 69.
   Replies to `receive`, `enter` and `finish`: `{"ok":true}`, or
   `{"ok":false,"error":"…"}` with nothing stored. `card` for a round the watch no
   longer holds is an error.
+  `{"cmd":"state"}` → `{"device":"…","active":"<round>"|null,"lacking":["<op id>",…]|null,"onPhone":["<round>",…]}`:
+  the round the phone says is being played; the ops held here that the phone's latest
+  message shows it lacks, sorted (`null` until a message arrives, and again after a
+  restart); and the finished rounds the phone is known to have in full. An op is lacking
+  if its round is listed without it, or is finished, not listed, and under 7 days old.
+  For repeatable tests only: `--device w-<8 hex>` after `--dir <store>` names a new
+  store's device, and `"ids":[…]` on `enter` (three) and `finish` (one) gives the op ids
+  to use, each 16 hex digits and not yet in the round. `now` is optional everywhere.
+  `scripts/watch-parity.py <scorecore> <scorecore>` runs random sequences against both
+  and compares everything above after each; CI runs it Swift against Kotlin. The journal
+  formats differ and are not shared.
   Kotlin: `gradle -p android/scorecore installDist` → `android/scorecore/build/install/scorecore/bin/scorecore`.
   Swift: `swift run --package-path ios/ScoreCore scorecore`.
 

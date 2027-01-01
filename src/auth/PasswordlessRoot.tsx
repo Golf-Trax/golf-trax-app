@@ -18,28 +18,30 @@ export default function PasswordlessRoot({
   onValue: (value: AuthValue) => void
 }) {
   const [client] = useState(() => createPasswordlessClient(config, settleReplacedAccount))
+  // Undefined until the saved one has been read from disk.
   const session = useSyncExternalStore(client.subscribe, client.getSession)
   const [dialogOpen, setDialogOpen] = useState(false)
 
   const userId = session?.userId ?? null
   const email = session?.email ?? null
   const needsSignIn = session?.needsSignIn === true
+  const isLoading = session === undefined
 
   useEffect(() => {
     onValue({
       isConfigured: true,
-      isLoading: false,
+      isLoading,
       isAuthenticated: userId !== null,
       userId,
       email,
       login: () => setDialogOpen(true),
       // Callers clear the account's rounds first, as they do in the browser.
       logout: client.signOut,
-      endSession: async () => client.signOut(),
+      endSession: client.signOut,
       needsSignIn,
       getToken: client.getToken,
     })
-  }, [client, onValue, userId, email, needsSignIn])
+  }, [client, onValue, isLoading, userId, email, needsSignIn])
 
   if (!dialogOpen) return null
   return (

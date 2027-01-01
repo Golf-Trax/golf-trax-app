@@ -95,9 +95,11 @@ export interface Round {
    */
   deletedAt?: string
   /**
-   * `'local'` for rounds created before/without sign-in; the `userId` once the
-   * round belongs to an account. Drives the logout rule (§11.5): on logout we
-   * clear rounds whose `owner` is a userId and keep `owner === 'local'`.
+   * Whose round this is: the `userId` signed in when it was made, or `'local'`
+   * if nobody was, until the first account to sign in adopts it. Drives the
+   * logout rule (§11.5): on logout we clear rounds whose `owner` is a userId and
+   * keep `owner === 'local'`. It does NOT mean the server has the round; only
+   * `version` says that (`hasUnsaved`).
    */
   owner?: 'local' | string
   /** Last server-stamped version seen — the LWW input + compare-and-clear key. */
@@ -159,13 +161,18 @@ export interface ShareRecord {
   createdAt: string
 }
 
-/** Small device-local facts about the watch link. Never synced or backed up. */
+/**
+ * Small device-local facts: about the watch link, and who is signed in
+ * (`accountRepo.ts`, whose rows hold tokens). Never synced or backed up.
+ */
 export interface LinkState {
   /** `'device'` (this install's op id), `'inbox:…'` (a message from a newer
    * watch app, kept until an update can read it), `'gone:<roundId>'` (deleted),
-   * `'cleared:<roundId>'` (its owner signed out) or `'revoke:<shareId>'` (a share
+   * `'cleared:<roundId>'` (its owner, `value`, signed out) or `'revoke:<shareId>'` (a share
    * link still to be taken down; `value` is its revoke token). */
   id: string
   value: string
   at: number
+  /** Who was signed in when an `inbox:` message arrived. */
+  owner?: string
 }

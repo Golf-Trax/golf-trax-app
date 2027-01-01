@@ -66,8 +66,8 @@ export function PrivacyPage({ publisher = PUBLISHER }: { publisher?: Publisher }
           your rounds and keep deleted data from coming back, and for nothing else.
         </P>
         <P>
-          Signing out removes the account’s rounds from that device. If some changes haven’t synced,
-          GolfTrax tries to sync them first, and warns you if they would be lost.
+          Signing out removes the account’s rounds from that device, including any in progress.
+          GolfTrax tries to sync finished rounds first, and warns you if any round would be lost.
         </P>
       </Section>
 

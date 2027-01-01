@@ -1,4 +1,4 @@
-import { GenericError, TimeoutError } from '@auth0/auth0-spa-js'
+import { GenericError, TimeoutError } from '@auth0/auth0-react'
 import { describe, expect, it, vi } from 'vitest'
 import { readToken } from './webSession'
 
