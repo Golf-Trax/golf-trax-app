@@ -1,7 +1,8 @@
 """Everything the finder reads for one course: aerial photos at 0.6 m (several years) and 1 m USGS heights, on one UTM grid.
 
 Grid: bounds are multiples of 6 m, photo pixels 0.6 m, height features 1.2 m (one cell = 2 x 2 photo pixels).
-  prep.py LIST.parquet NTHREADS [YEARS]   -> crs/<id>.npz for training (photos as JPEG, height features, labels)"""
+  prep.py LIST.parquet NTHREADS [YEARS]   -> crs/<id>.npz (photos as JPEG, height features, labels); YEARS is for training courses, the others get 2
+  prep.py --older LIST.parquet SPLITS NTHREADS [N]   -> old/<id>.npz, N more years older than those already there"""
 import io, json, math, os, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor
 os.environ.setdefault('GDAL_CACHEMAX', '200'); os.environ.setdefault('OMP_NUM_THREADS', '1')
@@ -163,10 +164,28 @@ def one(a):
         return cid, f'{type(e).__name__}: {str(e)[:100]}'.split('?')[0]
 
 
-if __name__ == '__main__':
+def older(a):
+    cid, poly, proj, k = a; p = f'{F}old/{cid}.npz'
+    if os.path.exists(p) or not os.path.exists(f'{F}crs/{cid}.npz'): return cid, 'have'
+    try:
+        poly = shapely.from_wkb(poly); g = Grid(poly, proj); y0 = min(np.load(f'{F}crs/{cid}.npz')['years']); ph = [x for x in retry(lambda: photos(g, poly, k, want=range(2009, int(y0))))]
+        z = dict(years=[y for y, _ in ph])
+        for n, (_, im) in enumerate(ph): z[f'rgb{n}'], z[f'nir{n}'] = jpg(im)
+        np.savez(p[:-4] + '.tmp.npz', **z); os.replace(p[:-4] + '.tmp.npz', p); return cid, [y for y, _ in ph]
+    except Exception as e: return cid, f'{type(e).__name__}: {str(e)[:100]}'.split('?')[0]
+
+
+if __name__ == '__main__' and sys.argv[1] == '--older':
+    import pandas as pd
+    s = pd.read_parquet(F + sys.argv[2]); s = s[s.split.isin(sys.argv[3].split(','))]; bp = best_project(); mapper.tiles(); os.makedirs(F + 'old', exist_ok=True); t = time.time(); k = int(sys.argv[5]) if len(sys.argv) > 5 else 1
+    with ThreadPoolExecutor(int(sys.argv[4])) as ex, open(F + 'old.log', 'a') as log:
+        for n, r in enumerate(ex.map(older, [(r.course_id, r.polygon, bp.get(r.course_id), k) for r in s.itertuples()]), 1):
+            print(json.dumps(r, default=int), file=log, flush=True)
+            if n % 50 == 0: print(n, len(s), round(time.time() - t), flush=True)
+elif __name__ == '__main__':
     import pandas as pd, pickle
     s = pd.read_parquet(F + sys.argv[1]); G = pickle.load(open(F + sys.argv[1][:-8] + '.outlines.pkl', 'rb')); bp = best_project(); mapper.tiles(); os.makedirs(F + 'crs', exist_ok=True); t = time.time()
-    jobs = [(r.course_id, r.polygon, bp.get(r.course_id), G.get(r.course_id, ([], [])), int(sys.argv[3]) if len(sys.argv) > 3 else 2) for r in s.itertuples()]
+    jobs = [(r.course_id, r.polygon, bp.get(r.course_id), G.get(r.course_id, ([], [])), (int(sys.argv[3]) if len(sys.argv) > 3 and r.split == 'train' else 2)) for r in s.itertuples()]
     with ThreadPoolExecutor(int(sys.argv[2])) as ex, open(F + 'prep.log', 'a') as log:
         for k, r in enumerate(ex.map(one, jobs), 1):
             print(json.dumps(r, default=int), file=log, flush=True)

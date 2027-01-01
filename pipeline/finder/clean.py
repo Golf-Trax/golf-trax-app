@@ -7,6 +7,7 @@ import infer2 as I
 from prep import F, norm_photo, unjpg
 
 
+LIST, O = os.environ.get('LIST', 'split2.parquet'), F + os.environ.get('OUTDIR', '') + ('/' if os.environ.get('OUTDIR') else '')      # round 3: LIST=split3.parquet OUTDIR=r3
 DROP = set(json.load(open(F + 'drops.json'))) if os.path.exists(F + 'drops.json') else set()      # courses seen by eye to be closed
 
 
@@ -31,7 +32,7 @@ def check(net, cid, S=128):
 
 
 def main(model):
-    torch.set_num_threads(int(os.environ.get('OMP_NUM_THREADS', 2))); net = I.load_model(model); s = pd.read_parquet(F + 'split2.parquet'); p = F + 'clean.json'; R = json.load(open(p)) if os.path.exists(p) and '--more' in sys.argv else {}; t = time.time()
+    torch.set_num_threads(int(os.environ.get('OMP_NUM_THREADS', 2))); net = I.load_model(model); s = pd.read_parquet(F + LIST); p = O + 'clean.json'; R = json.load(open(p)) if os.path.exists(p) and '--more' in sys.argv else {}; t = time.time()
     for cid in s[s.split == 'train'].course_id:
         if cid in R or not os.path.exists(f'{F}crs/{cid}.npz'): continue
         try: R[cid] = check(net, cid)
@@ -49,9 +50,9 @@ def save(R, t):
             if np.hypot(*md) > .7 and spread < 1.6: dx, dy = md
         wrong = 1. if cid in DROP else (seen & (a[:, 3] <= .5)).mean(); none = (~seen).mean(); use = int(wrong < .34)
         fix[cid] = [round(float(dx), 2), round(float(dy), 2), use]; st.append((np.hypot(dx, dy), wrong, none, cid))
-    json.dump(fix, open(F + 'shifts.json.tmp', 'w')); os.replace(F + 'shifts.json.tmp', F + 'shifts.json')
+    json.dump(fix, open(O + 'shifts.json.tmp', 'w')); os.replace(O + 'shifts.json.tmp', O + 'shifts.json')
     q = np.array([x[:3] for x in st], float); print(len(st), 'courses', round(time.time() - t), 's; shifted', (q[:, 0] > 0).mean().round(3), 'median shift of those', np.median(q[q[:, 0] > 0, 0]).round(2), 'over 2 m', (q[:, 0] > 2).mean().round(3), 'left out', 1 - np.mean([v[2] for v in fix.values()]).round(3), 'model blind on most greens', (q[:, 2] > .5).mean().round(3))
-    json.dump([x[3] for x in st if x[2] > .5], open(F + 'blind.json', 'w'))
+    json.dump([x[3] for x in st if x[2] > .5], open(O + 'blind.json', 'w'))
 
 
 if __name__ == '__main__': main(sys.argv[1])

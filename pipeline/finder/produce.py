@@ -2,12 +2,14 @@
   produce.py fetch SELECTION OUT NTHREADS PART/PARTS      downloads photos and heights into a small queue folder
   produce.py find  SELECTION OUT MODEL.pt                 reads the queue, writes one file per course (atomic), deletes the download
   produce.py one   course.geojson out.geojson MODEL.pt    a single course from its polygon alone
+Round 3: give a folder (model.pt, context.pkl, settings.json) in place of MODEL.pt, and set FINDER_QUEUE to a folder of its own; both steps read it.
 SELECTION: 'undrawn' (every open laser course with fewer than 9 drawn greens, never a test course) or a text file of course ids."""
 import hashlib, json, os, sys, time
 import numpy as np, shapely
 from shapely.geometry import mapping, shape
 import prep as P
 F, D = P.F, P.D
+Q = os.environ.get('FINDER_QUEUE', F + 'queue').rstrip('/') + '/'
 SHOW = .25           # confidence from which a green is shown; the rest come marked held_back
 
 
@@ -30,14 +32,32 @@ def read(poly, project, years=2):
 
 
 def find(net, g, photos, dem, years, meta):
+    if isinstance(net, tuple): return find3(net, g, photos, dem, years, meta)
     import context, infer2, outline2
     p = infer2.predict(net, photos, dem); o = outline2.others(p, g)
     r = dict(cand=outline2.greens(p, g), zone=g.zone, poly=g.poly, tees=o['tee'], fw=o['fairway'], bk=o['bunker'], wt=o['water']); r['cand'] = [q for q in r['cand'] if q['poly'].distance(g.poly) < 15]
-    context.judge(r); fs = []; G = context.pick(r, .12)
+    context.judge(r); return collect(r, o, context.pick(r, .12), g, years, meta, SHOW)
+
+
+def load(path):
+    import infer2, pickle
+    if not os.path.isdir(path): return infer2.load_model(path), [path, F + 'context.pkl']
+    f = [f'{path}/{x}' for x in ('model.pt', 'context.pkl', 'settings.json')]; return (infer2.load_model(f[0]), pickle.load(open(f[1], 'rb')), json.load(open(f[2]))), f
+
+
+def find3(M, g, photos, dem, years, meta):
+    import context3, infer2, outline3
+    net, ctx, z = M; Y = [infer2.predict(net, [a], dem) for a in photos]; o = outline3.others(np.mean(Y, 0), g); d = (dem[5].astype('f4') - 128) / 31 * 15
+    r = dict(cand=outline3.greens(Y, g, [P.norm_photo(a, d) for a in photos], dem), zone=g.zone, poly=g.poly, tees=o['tee'], fw=o['fairway'], bk=o['bunker'], wt=o['water']); r['cand'] = [q for q in r['cand'] if q['poly'].distance(g.poly) < 15]
+    context3.judge(r, ctx); return collect(r, o, context3.pick(r, z['keep']), g, years, meta, z['show'])
+
+
+def collect(r, o, G, g, years, meta, show):
+    fs = []
     ll = lambda s, tol: mapping(shapely.set_precision(g.lonlat(s.simplify(tol)), 1e-7))
-    for i, q in enumerate(G, 1): fs.append(dict(type='Feature', geometry=ll(q['poly'], .12), properties={'class': 'green', 'green_id': f'g{i}', 'confidence': round(q['conf'], 3), 'kind': 'practice' if q.get('practice') else 'hole', 'held_back': bool(q['conf'] < SHOW), 'area_m2': round(q['area'])}))
+    for i, q in enumerate(G, 1): fs.append(dict(type='Feature', geometry=ll(q['poly'], .12), properties={'class': 'green', 'green_id': f'g{i}', 'confidence': round(q['conf'], 3), 'kind': 'practice' if q.get('practice') else 'hole', 'held_back': bool(q['conf'] < show), 'area_m2': round(q['area'])}))
     for k, L in o.items(): fs += [dict(type='Feature', geometry=ll(s, .3), properties={'class': k, 'area_m2': round(s.area)}) for s in L if s.distance(g.poly) < 15]
-    return dict(type='FeatureCollection', held_back=False, meta=dict(meta, photo_years=years, heights=g.project, shown=sum(q['conf'] >= SHOW for q in G)), features=fs)
+    return dict(type='FeatureCollection', held_back=False, meta=dict(meta, photo_years=years, heights=g.project, shown=sum(q['conf'] >= show for q in G)), features=fs)
 
 
 def write(path, j):
@@ -47,7 +67,7 @@ def write(path, j):
 
 def fetch(sel, out, n, part):
     from concurrent.futures import ThreadPoolExecutor
-    a, b = map(int, part.split('/')); Q = F + 'queue/'; os.makedirs(Q, exist_ok=True); os.makedirs(out, exist_ok=True); bp = P.best_project(); P.mapper.tiles()
+    a, b = map(int, part.split('/')); os.makedirs(Q, exist_ok=True); os.makedirs(out, exist_ok=True); bp = P.best_project(); P.mapper.tiles()
     def one(j):
         cid, w = j; path = f'{out}/{cid}.geojson'; q = f'{Q}{cid}.npz'
         if os.path.exists(path) or os.path.exists(q): return
@@ -61,12 +81,11 @@ def fetch(sel, out, n, part):
     for k in range(3):
         todo = [j for j in jobs if not os.path.exists(f'{out}/{j[0]}.geojson')]; print('pass', k, 'to do', len(todo), flush=True)
         with ThreadPoolExecutor(n) as ex: list(ex.map(one, todo))
-    open(Q + f'../fetch_done_{a}', 'w').write('1')
+    open(Q.rstrip('/') + f'_done_{a}', 'w').write('1')
 
 
 def run(sel, out, model):
-    import infer2
-    net = infer2.load_model(model); h = hashlib.sha256(open(model, 'rb').read() + open(F + 'context.pkl', 'rb').read()).hexdigest()[:12]; poly = dict(selection(sel)); bp = P.best_project(); Q = F + 'queue/'; n, t = 0, time.time(); os.makedirs(out, exist_ok=True)
+    net, files = load(model); h = hashlib.sha256(b''.join(open(x, 'rb').read() for x in files)).hexdigest()[:12]; poly = dict(selection(sel)); bp = P.best_project(); n, t = 0, time.time(); os.makedirs(out, exist_ok=True)
     while True:
         fs = sorted((f for f in os.listdir(Q) if f.endswith('.npz') and not f.endswith('.part.npz')), key=lambda f: os.path.getmtime(Q + f)) if os.path.isdir(Q) else []
         if not fs:
@@ -90,6 +109,5 @@ if __name__ == '__main__':
     if a[1] == 'fetch': fetch(a[2], a[3], int(a[4]), a[5])
     elif a[1] == 'find': run(a[2], a[3], a[4])
     else:
-        import infer2
         j = json.load(open(a[2])); q = [f['geometry'] for f in j['features']] if j['type'] == 'FeatureCollection' else [j.get('geometry', j)]; s = shapely.union_all([shape(x) for x in q]); best = None
-        g, ph, X, y, err = read(s, a[5] if len(a) > 5 else None); write(a[3], find(infer2.load_model(a[4]), g, ph, X, y, {}) if not err else dict(type='FeatureCollection', held_back=True, meta=dict(reason=err), features=[]))
+        g, ph, X, y, err = read(s, a[5] if len(a) > 5 else None); write(a[3], find(load(a[4])[0], g, ph, X, y, {}) if not err else dict(type='FeatureCollection', held_back=True, meta=dict(reason=err), features=[]))
