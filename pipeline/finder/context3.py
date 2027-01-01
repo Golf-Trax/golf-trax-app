@@ -48,26 +48,64 @@ def allrows(out):
     return [x for x, _ in R]
 
 
+def cached(paths):
+    """Courses of several candidate files with their measurements, which are kept next to each file."""
+    out, RW = [], []
+    for p in paths:
+        o = [r for r in pickle.load(open(p, 'rb')) if r['years']]; q = p[:-4] + '.rows.pkl'
+        if os.path.exists(q) and os.path.getmtime(q) > os.path.getmtime(p):
+            x, pr = pickle.load(open(q, 'rb'))
+            for r, v in zip(o, pr):
+                for c, w in zip(r['cand'], v): c['practice'] = w
+        else: x = allrows(o); pickle.dump((x, [[c['practice'] for c in r['cand']] for r in o]), open(q, 'wb'))
+        out += o; RW += x
+    return out, RW
+
+
+def eye(out):
+    """Labels given by eye to finds that no drawing matches (g green, n not, u unclear), by position -> per course an array of '' g n u."""
+    L = {}; p = C.F + 'r3/eye.jsonl'
+    for l in open(p) if os.path.exists(p) else []: k = json.loads(l); L.setdefault(k['id'], []).append((k['x'], k['y'], k['lab']))
+    res = []
+    for r in out:
+        v = []
+        for q in r['cand']:
+            c = q['poly'].centroid; k = min(L.get(r['id'], []), key=lambda a: np.hypot(a[0] - c.x, a[1] - c.y), default=None); v.append(k[2] if k and np.hypot(k[0] - c.x, k[1] - c.y) < 8 else '')
+        res.append(v)
+    return res
+
+
 def judge(r, M):
     for q, v in zip(r['cand'], prob(M, rows(r))): q['conf'] = float(v)
     return r
 
 
-def show(out, thr=(.15, .2, .25, .3, .4)):
+def show(out, thr=(.1, .15, .2, .25, .3, .4)):
     import score as S
-    for t in thr: print(t, json.dumps(S.summary([S.course(r['green'], [c['poly'] for c in pick(r, t)], r['fairway'], r['tee']) for r in out])), flush=True)
+    for r, v in zip(out, eye(out)):
+        for q, l in zip(r['cand'], v): q['eye'] = l
+    for t in thr:
+        R, k = [], dict(g=0, n=0, u=0); k[''] = 0
+        for r in out:
+            G = pick(r, t); c = S.course(r['green'], [q['poly'] for q in G], r['fairway'], r['tee']); R.append(c)
+            for j in c['false_ix']: k[G[j]['eye']] += 1
+        print(t, json.dumps(S.summary(R)), 'unmatched per course by eye: real green %.2f, not %.2f, unclear %.2f, not looked at %.2f' % tuple(k[a] / len(out) for a in ('g', 'n', 'u', '')), flush=True)
 
 
 def main():
     import score as S
     if sys.argv[1] == 'score':
-        out = pickle.load(open(sys.argv[3], 'rb')); M = pickle.load(open(sys.argv[2], 'rb'))
-        for r, x in zip(out, allrows(out)):
+        out, RW = cached([sys.argv[3]]); M = pickle.load(open(sys.argv[2], 'rb'))
+        for r, x in zip(out, RW):
             for q, v in zip(r['cand'], prob(M, x)): q['conf'] = float(v)
-        show(out, [float(t) for t in sys.argv[4:]] or (.15, .2, .25, .3, .4)); pickle.dump(out, open(sys.argv[3][:-4] + '.judged.pkl', 'wb')); return
-    out = [r for p in sys.argv[3:] for r in pickle.load(open(p, 'rb')) if r['years']]; RW = allrows(out); YY, KK = [], []
-    for r in out:
-        t = S.dedupe(r['green']); m, f = S.match(t, [q['poly'] for q in r['cand']]); io = {j: (iou, ok) for _, j, iou, ok in m}; f = set(f); y = np.array([j in io and (io[j][1] or io[j][0] > .3) for j in range(len(r['cand']))], int); YY.append(y); KK.append(np.array([y[j] == 1 or j in f for j in range(len(y))], bool))
+        show(out, [float(t) for t in sys.argv[4:]] or (.1, .15, .2, .25, .3, .4)); pickle.dump(out, open(sys.argv[3][:-4] + '.judged.pkl', 'wb')); return
+    out, RW = cached(sys.argv[3:]); YY, KK = [], []
+    for r, lab in zip(out, eye(out)):
+        t = S.dedupe(r['green']); m, f = S.match(t, [q['poly'] for q in r['cand']]); io = {j: (iou, ok) for _, j, iou, ok in m}; f = set(f); y = np.array([j in io and (io[j][1] or io[j][0] > .3) for j in range(len(r['cand']))], int); k = np.array([y[j] == 1 or j in f for j in range(len(y))], bool)
+        for j in f:
+            if lab[j] == 'g': y[j] = 1
+            elif lab[j] == 'u': k[j] = False
+        YY.append(y); KK.append(k)
     fold = np.random.default_rng(0).permutation(len(out)) % 6
     for k in range(6):
         i = np.where(fold != k)[0]; M = fit_model(np.concatenate([RW[j][KK[j]] for j in i]), np.concatenate([YY[j][KK[j]] for j in i]))

@@ -4,7 +4,7 @@ import numpy as np, pandas as pd, shapely
 from multiprocessing import get_context
 import outline2, outline3 as O
 from prep import F, Grid, best_project, norm_photo, unjpg
-bp = {}; G = {}; PD = ''; OLD = 'r2' in sys.argv
+bp = {}; G = {}; PD = ''; OLD = 'r2' in sys.argv; YEARS = int(os.environ.get('YEARS', 2))          # 3: one older photo year as well
 
 
 def one(a):
@@ -12,6 +12,7 @@ def one(a):
     r = dict(id=cid, state=state, zone=g.zone, poly=g.poly, cand=[], tees=[], fw=[], bk=[], wt=[], years=[], **{k: [u for u, c in zip(U, cl) if c == k and u.area > 0] for k in ('green', 'fairway', 'tee', 'bunker')}); f = f'{PD}/{cid}.npz'
     if os.path.exists(f):
         z = np.load(f); c = np.load(f'{F}crs/{cid}.npz'); d = (c['dem'][5].astype('f4') - 128) / 31 * 15; Y = [z[f'p{k}'] for k in range(min(2, len(c['years'])))]; ph = [norm_photo(unjpg(c, k), d) for k in range(len(Y))]
+        if YEARS == 3 and 'p2' in z: Y.append(z['p2']); ph.append(norm_photo(unjpg(np.load(f'{F}old/{cid}.npz'), 0), d))
         r['years'] = c['years'].tolist()[:2]; r['cand'] = [q for q in (outline2.greens(np.mean(Y, 0).astype('u1'), g) if OLD else O.greens(Y, g, ph, c['dem'])) if q['poly'].distance(g.poly) < 15]; o = O.others(np.mean(Y, 0), g); r.update(tees=o['tee'], fw=o['fairway'], bk=o['bunker'], wt=o['water'])
     return r
 

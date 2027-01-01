@@ -2,7 +2,7 @@
   produce.py fetch SELECTION OUT NTHREADS PART/PARTS      downloads photos and heights into a small queue folder
   produce.py find  SELECTION OUT MODEL.pt                 reads the queue, writes one file per course (atomic), deletes the download
   produce.py one   course.geojson out.geojson MODEL.pt    a single course from its polygon alone
-Round 3: give a folder (model.pt, context.pkl, settings.json) in place of MODEL.pt, and set FINDER_QUEUE to a folder of its own; both steps read it.
+Round 3: give a folder (model.pt, context.pkl, settings.json) in place of MODEL.pt, and set YEARS=3 and FINDER_QUEUE=<a folder of its own> for every step.
 SELECTION: 'undrawn' (every open laser course with fewer than 9 drawn greens, never a test course) or a text file of course ids."""
 import hashlib, json, os, sys, time
 import numpy as np, shapely
@@ -10,6 +10,7 @@ from shapely.geometry import mapping, shape
 import prep as P
 F, D = P.F, P.D
 Q = os.environ.get('FINDER_QUEUE', F + 'queue').rstrip('/') + '/'
+YEARS = int(os.environ.get('YEARS', 2))      # newest photo years to read; round 3 was fitted with 3
 SHOW = .25           # confidence from which a green is shown; the rest come marked held_back
 
 
@@ -49,7 +50,9 @@ def find3(M, g, photos, dem, years, meta):
     import context3, infer2, outline3
     net, ctx, z = M; Y = [infer2.predict(net, [a], dem) for a in photos]; o = outline3.others(np.mean(Y, 0), g); d = (dem[5].astype('f4') - 128) / 31 * 15
     r = dict(cand=outline3.greens(Y, g, [P.norm_photo(a, d) for a in photos], dem), zone=g.zone, poly=g.poly, tees=o['tee'], fw=o['fairway'], bk=o['bunker'], wt=o['water']); r['cand'] = [q for q in r['cand'] if q['poly'].distance(g.poly) < 15]
-    context3.judge(r, ctx); return collect(r, o, context3.pick(r, z['keep']), g, years, meta, z['show'])
+    context3.judge(r, ctx)
+    for q in r['cand']: q['poly'] = max(getattr(b := q['poly'].buffer(z.get('grow', 0)), 'geoms', [b]), key=lambda p: p.area)
+    return collect(r, o, context3.pick(r, z['keep']), g, years, meta, z['show'])
 
 
 def collect(r, o, G, g, years, meta, show):
@@ -73,7 +76,7 @@ def fetch(sel, out, n, part):
         if os.path.exists(path) or os.path.exists(q): return
         while len(os.listdir(Q)) > 60: time.sleep(3)
         try:
-            g, ph, X, yrs, err = read(shapely.from_wkb(w), bp.get(cid))
+            g, ph, X, yrs, err = read(shapely.from_wkb(w), bp.get(cid), YEARS)
             if err: return write(path, dict(type='FeatureCollection', held_back=True, meta=dict(reason=err), features=[]))
             np.savez(q[:-4] + '.part.npz', photos=np.stack(ph), dem=X, years=yrs); os.replace(q[:-4] + '.part.npz', q)
         except Exception as e: print(cid, type(e).__name__, str(e)[:100].split('?')[0], flush=True)       # tried again on the next pass
@@ -110,4 +113,4 @@ if __name__ == '__main__':
     elif a[1] == 'find': run(a[2], a[3], a[4])
     else:
         j = json.load(open(a[2])); q = [f['geometry'] for f in j['features']] if j['type'] == 'FeatureCollection' else [j.get('geometry', j)]; s = shapely.union_all([shape(x) for x in q]); best = None
-        g, ph, X, y, err = read(s, a[5] if len(a) > 5 else None); write(a[3], find(load(a[4])[0], g, ph, X, y, {}) if not err else dict(type='FeatureCollection', held_back=True, meta=dict(reason=err), features=[]))
+        g, ph, X, y, err = read(s, a[5] if len(a) > 5 else None, YEARS); write(a[3], find(load(a[4])[0], g, ph, X, y, {}) if not err else dict(type='FeatureCollection', held_back=True, meta=dict(reason=err), features=[]))

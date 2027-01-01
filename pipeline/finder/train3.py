@@ -19,6 +19,7 @@ def load(cid, rng, fix):
     return P, X, Y, c['M'], c['drawn']
 
 
+# By eye, most finds that no drawing matches are real greens (273 of 378 on the tuning courses), so from .7 up they are left out of the loss.
 def patches(cid, rng, fix, per):
     P, X, Y, M, dr = load(cid, rng, fix); p = N // 2; H, W = M.shape
     lab, n = ndi.label(Y[0, ::4, ::4] > 128); gc = [np.array(q) * 2 for q in ndi.center_of_mass(lab > 0, lab, range(1, n + 1))]; gw = np.ones(n)
@@ -90,7 +91,7 @@ def main(name, minutes, init=None):
         for g in opt.param_groups: g['lr'] = z
         p, d, y, m, dr = (torch.from_numpy(np.stack(v)) for v in zip(*batch)); p, d = augment((p.float() - 128) / 31, (d.float() - 128) / 31); y, m = y.float() / 255, m.float()
         with torch.autocast('cpu', torch.bfloat16): o = net(p.to(memory_format=torch.channels_last), d.to(memory_format=torch.channels_last))
-        o = o.float(); l = loss_fn(o, y, m, dr.float(), True); opt.zero_grad(); l.backward(); torch.nn.utils.clip_grad_norm_(net.parameters(), 2.); opt.step(); a = min(.998, i / (i + 20))
+        o = o.float(); l = loss_fn(o, y, m, dr.float(), True, .7); opt.zero_grad(); l.backward(); torch.nn.utils.clip_grad_norm_(net.parameters(), 2.); opt.step(); a = min(.998, i / (i + 20))
         for k, v in net.state_dict().items(): ema[k] = ema[k] * a + v * (1 - a) if v.is_floating_point() else v.clone()
         with torch.no_grad(): mm = m.repeat_interleave(2, 1).repeat_interleave(2, 2) > 0; g, h = (o[:, 0] > 0) & mm, (y[:, 0] > .5) & mm; acc.append((l.item(), (g & h).sum().item(), (g | h).sum().item()))
         now = time.time(); used += min(now - last, 60); last = now   # a pause of the machine does not use up the schedule

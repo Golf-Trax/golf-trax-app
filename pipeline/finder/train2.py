@@ -58,10 +58,10 @@ def augment(p, d):
     return p, d
 
 
-def loss_fn(o, y, m, dr, boot):
+def loss_fn(o, y, m, dr, boot, lim=.93):
     m = m[:, None].repeat_interleave(2, 2).repeat_interleave(2, 3); w = m * dr[:, :, None, None] * WC
     if boot:                                                        # a very sure green where nothing is drawn: leave it out rather than teach "no"
-        sure = (torch.sigmoid(o[:, 0].detach()) > .93) & (y[:, 0] < .05) & (y[:, 2:].max(1)[0] < .3); w = w.clone(); w[:, 0] *= ~sure
+        sure = (torch.sigmoid(o[:, 0].detach()) > lim) & (y[:, 0] < .05) & (y[:, 2:].max(1)[0] < .3); w = w.clone(); w[:, 0] *= ~sure
     pos = torch.tensor([3., 1., 2., 3., 1.]).view(1, 5, 1, 1)
     bce = (Fn.binary_cross_entropy_with_logits(o, y, reduction='none', pos_weight=pos) * w).sum() / w.sum().clamp(min=1)
     k = (w[:, 0] > 0).float(); p = torch.sigmoid(o[:, 0]) * k; t = y[:, 0] * k
