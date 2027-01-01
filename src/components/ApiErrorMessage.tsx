@@ -26,6 +26,11 @@ const COPY: Record<ApiErrorKind, { title: string; body: string; retryable: boole
     body: 'Too many requests were sent. Wait a few seconds and try again.',
     retryable: true,
   },
+  'daily-limit': {
+    title: 'Course search has hit its limit',
+    body: 'New searches will work again later, usually by tomorrow. You can still pick a recently played course or add the course manually.',
+    retryable: false,
+  },
   network: {
     title: 'Can’t reach the course database',
     body: 'You appear to be offline, or the request was blocked. Course search needs a connection.',

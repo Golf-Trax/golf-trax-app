@@ -274,3 +274,55 @@ describe('backupFilename', () => {
     expect(backupFilename('')).toBe('golftrax-backup-export.json')
   })
 })
+
+describe('parseBackup numeric limits', () => {
+  const file = (hole: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+    JSON.stringify({
+      app: 'golftrax',
+      schemaVersion: 1,
+      exportedAt: '2027-01-01T00:00:00.000Z',
+      data: {
+        courses: [],
+        profile: null,
+        rounds: [
+          {
+            id: 'r1',
+            courseId: 'c1',
+            courseName: 'Pine',
+            clubName: 'Pine',
+            gender: 'male',
+            teeName: 'Blue',
+            roundLength: 'front9',
+            status: 'complete',
+            date: '2026-07-01T00:00:00.000Z',
+            holes: [
+              { holeNumber: 1, par: 4, handicap: 1, yardage: 400, score: 5 },
+              { holeNumber: 2, par: 4, handicap: 2, yardage: 400, ...hole },
+            ],
+            totalScore: 10004,
+            totalPar: 8,
+            ...extra,
+          },
+        ],
+      },
+    })
+
+  it.each([9999, 100, 0, -1, 4.5])('drops a score of %s but keeps the round', (score) => {
+    const round = parseBackup(file({ score, putts: 2 })).backup.data.rounds[0]
+    expect(round.holes[1].score).toBeUndefined()
+    expect(round.holes[1].putts).toBe(2)
+    expect(round.totalScore).toBe(5)
+  })
+
+  it.each([9999, -1, 1.5])('drops putts of %s', (putts) => {
+    const round = parseBackup(file({ score: 4, putts })).backup.data.rounds[0]
+    expect(round.holes[1].putts).toBeUndefined()
+  })
+
+  it('leaves legitimate values and their totals alone', () => {
+    const round = parseBackup(file({ score: 20, putts: 5 }, { totalScore: 25 })).backup.data
+      .rounds[0]
+    expect(round.holes[1]).toMatchObject({ score: 20, putts: 5 })
+    expect(round.totalScore).toBe(25)
+  })
+})

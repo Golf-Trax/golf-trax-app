@@ -133,6 +133,16 @@ export function CourseSearchPage() {
 
       <div className="mt-4 space-y-3">
         {status === 'error' && error && <ApiErrorMessage error={error} onRetry={retry} />}
+        {status === 'error' && error?.kind === 'daily-limit' && (
+          <button
+            type="button"
+            onClick={() => navigate('/new/manual', { state: { clubName: query.trim() } })}
+            className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-fairway-700 px-4 py-2.5 font-semibold text-white active:bg-fairway-800"
+          >
+            <PlusIcon className="h-5 w-5" aria-hidden />
+            Add this course manually
+          </button>
+        )}
 
         {status === 'idle' && query.trim().length < 2 && (
           <>

@@ -4,6 +4,8 @@
     "FUNCTIONS_WORKER_RUNTIME": "node",
     "AzureWebJobsStorage": "",
     "GOLF_API_KEY": "your_golfcourseapi_key_here",
+    "GOLF_API_DAILY_BUDGET": "32",
+    "GOLF_API_IP_DAILY_LIMIT": "12",
 
     "AUTH0_DOMAIN": "auth.golftrax.app",
     "AUTH0_AUDIENCE": "https://api.golftrax.app",

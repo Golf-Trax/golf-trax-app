@@ -79,7 +79,31 @@ function shareIdFromPath(request) {
 function clientIp(request) {
   const raw =
     request.headers.get('x-forwarded-for') || request.headers.get('x-ms-forwarded-client-ip') || ''
-  const first = raw.split(',')[0].trim()
+  return hopAddress(raw.split(',')[0])
+}
+
+/**
+ * The client address as recorded by the platform rather than claimed by the
+ * caller.
+ *
+ * `clientIp` takes the FIRST `x-forwarded-for` hop, which the caller can set to
+ * anything. Proxies append, and Static Web Apps was observed to add two hops
+ * (visitor, then its own front end), so the second from the end is the visitor
+ * whatever was sent ahead of it. Used only as a secondary limit: if the platform
+ * chain ever changes, the global budget in course-lookup.js still holds.
+ */
+function proxyClientIp(request) {
+  const hops = (request.headers.get('x-forwarded-for') || '')
+    .split(',')
+    .map((hop) => hop.trim())
+    .filter(Boolean)
+  if (hops.length === 0) return null
+  return hopAddress(hops[Math.max(0, hops.length - 2)])
+}
+
+/** One forwarded hop with its port removed, or null. */
+function hopAddress(hop) {
+  const first = hop.trim()
   if (!first) return null
 
   // "[::1]:1234" → "::1"
@@ -92,4 +116,4 @@ function clientIp(request) {
   return first
 }
 
-module.exports = { originalUrl, publicOrigin, shareIdFromPath, clientIp }
+module.exports = { originalUrl, publicOrigin, shareIdFromPath, clientIp, proxyClientIp }

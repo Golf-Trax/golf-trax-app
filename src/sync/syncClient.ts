@@ -14,6 +14,7 @@ import {
   applyPull,
   pushableRounds,
   reconcilePushAck,
+  reconcilePushReject,
   toSyncPayload,
   SYNC_PAGE_LIMIT,
   TOMBSTONE_TTL_DAYS,
@@ -85,15 +86,13 @@ async function pushChanges(token: string, userId: string): Promise<void> {
       for (const ack of results) {
         const current = (await db.rounds.get(ack.id)) ?? null
         if (!current) continue
-        if (ack.invalid) {
-          // Server rejected as structurally invalid — quarantine locally so we
-          // stop re-pushing it every cycle, but keep it visible/exportable.
-          await db.rounds.update(ack.id, { dirty: 0 })
-          continue
-        }
         const snap = snapshots.get(ack.id)
         if (!snap) continue
-        const next = reconcilePushAck(snap, current, ack, userId)
+        // Server rejected as structurally invalid — quarantine locally so we
+        // stop re-pushing it every cycle, but keep it visible/exportable.
+        const next = ack.invalid
+          ? reconcilePushReject(snap, current)
+          : reconcilePushAck(snap, current, ack, userId)
         if (next) await db.rounds.put(next)
       }
     })

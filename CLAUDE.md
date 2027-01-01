@@ -113,6 +113,11 @@ are recomputed on every write.
 **Never set `VITE_GOLF_API_KEY` in a production build** — it would inline the key
 into the public bundle. Production always runs in proxy mode.
 
+The supplier's free plan is a few dozen requests a day, so the proxy routes never
+forward blindly: `api/src/course-lookup.js` serves from cache, shares identical
+in-flight requests, and enforces a per-network limit and a global daily budget
+(see DEPLOY.md). Keep any new supplier call behind it.
+
 ### Analytics (optional, build-time gated)
 
 `src/analytics/` adds Google Analytics (GA4) following the same gating pattern as

@@ -67,6 +67,24 @@ az staticwebapp appsettings set \
 
 (Portal equivalent: **Static Web App → Configuration → Application settings**.)
 
+### Course-search limits
+
+The course routes are anonymous, so the Functions cache answers and ration calls
+to GolfCourseAPI. All optional:
+
+| App setting | Default | Purpose |
+| --- | --- | --- |
+| `GOLF_API_DAILY_BUDGET` | `32` | Most supplier calls per UTC day, for everyone together. Keep it just under your plan's allowance. `0` stops all calls (cached answers still serve). |
+| `GOLF_API_IP_DAILY_LIMIT` | `12` | Most supplier calls per client network per UTC day. |
+| `COURSE_CACHE_CONTAINER` | `shares` | Cosmos container (partition key `/id`, TTL on) holding the cache and counters. |
+
+**Configure Cosmos for the budget to be a real limit.** With `COSMOS_ENDPOINT` /
+`COSMOS_KEY` set and the `shares` container present (docs/social/README.md), the
+cache and counters are shared by all Function instances and survive restarts.
+Without it each instance keeps its own in memory, so the budget is per instance
+and resets on every cold start. The container must have TTL enabled
+(`--ttl=-1`), or old cache and counter documents are never removed.
+
 ## Step 4 — Wire up CI (deployment token → GitHub secret)
 
 ```bash
