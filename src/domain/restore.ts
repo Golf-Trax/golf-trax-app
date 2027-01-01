@@ -8,7 +8,7 @@
  */
 import type { CachedCourse, Profile, Round } from '@/db/types'
 import { hasTeeData } from './course'
-import { isManualCourseId } from './manualCourse'
+import { isManualCourseId, nextManualCourseId } from './manualCourse'
 
 /** Epoch ms of a timestamp; a missing or unreadable one sorts before any real one. */
 function timeOf(iso: string | undefined): number {
@@ -82,6 +82,9 @@ export interface RoundMerge {
 function mergeLive(local: Round, incoming: Round, now: string): RoundMerge {
   if (supersedes(incoming, local)) {
     const next: Round = { ...incoming, id: local.id, dirty: 1, restored: 1 }
+    // What this device has pushed is its own knowledge, not the backup's.
+    if (local.sent) next.sent = local.sent
+    else delete next.sent
     // A copy that never had a note must not erase the device's.
     if (next.notes === undefined && local.notes !== undefined) next.notes = local.notes
     // Sync bookkeeping stays the device's. A higher version on the incoming
@@ -99,13 +102,36 @@ function mergeLive(local: Round, incoming: Round, now: string): RoundMerge {
   // The device's copy stays. If it holds no note at all and the backup does,
   // the note is something missing from the device, so bring it back.
   if (local.notes === undefined && incoming.notes) {
-    return {
-      outcome: 'updated',
-      write: { ...local, notes: incoming.notes, updatedAt: now, dirty: 1, restored: 1 },
+    // Step the timestamp just past the device's, so the push sees a change but
+    // a later restore of a genuinely newer copy still counts as newer.
+    const t = timeOf(local.updatedAt)
+    const write: Round = {
+      ...local,
+      notes: incoming.notes,
+      updatedAt: Number.isFinite(t) ? new Date(t + 1).toISOString() : now,
+      dirty: 1,
     }
+    // `restored` yields to a newer server copy. Edits still waiting to be pushed
+    // must not, so leave them to sync's usual keep-both rule.
+    if (local.dirty !== 1) write.restored = 1
+    return { outcome: 'updated', write }
   }
   const same = timeOf(incoming.updatedAt) === timeOf(local.updatedAt) && incoming.status === local.status
   return { outcome: same ? 'unchanged' : 'keptNewer', write: null }
+}
+
+/**
+ * Whether the same round is already here under another id of its chain (the
+ * original, or a restored copy of it), content and all.
+ */
+function hasTwin(round: Round, find: (id: string) => Round | undefined): boolean {
+  const base = round.id.replace(/~\d+$/, '')
+  const own = Number(round.id.slice(base.length + 1))
+  for (let n = 0, id = base; ; n++, id = restoredId(id)) {
+    const row = find(id)
+    if (row && !row.deletedAt && sameContent(row, round)) return true
+    if (!row && n > own) return false
+  }
 }
 
 /**
@@ -136,7 +162,10 @@ export function mergeRound(
     })
     local = find(candidate.id)
   }
-  if (!local) return { outcome: 'added', write: { ...candidate, dirty: 1, restored: 1 } }
+  if (!local) {
+    if (hasTwin(candidate, find)) return { outcome: 'unchanged', write: null }
+    return { outcome: 'added', write: { ...candidate, dirty: 1, restored: 1 } }
+  }
   return mergeLive(local, candidate, now)
 }
 
@@ -148,14 +177,46 @@ function latest(a: string | undefined, b: string | undefined): string | undefine
   return timeOf(b) > timeOf(a) ? b : a
 }
 
+/**
+ * Manual course ids are only unique per device. A backup course whose id now
+ * belongs to a different hand-entered course gets another id (the one it was
+ * given by an earlier restore, if any). Returns the courses to merge and the
+ * old → new ids to apply to the backup's rounds.
+ */
+export function rehomeManualCourses(
+  local: CachedCourse[],
+  incoming: CachedCourse[],
+): { courses: CachedCourse[]; moved: Map<string, string> } {
+  const moved = new Map<string, string>()
+  const byId = new Map(local.map((c) => [c.id, c]))
+  const taken = [...local, ...incoming].map((c) => c.id)
+  const identity = (c: CachedCourse) => JSON.stringify([c.club_name, c.course_name, c.tees])
+  const courses = incoming.map((course) => {
+    const holder = byId.get(course.id)
+    if (!holder || !isManualCourseId(course.id) || !differentManualCourse(holder, course)) {
+      return course
+    }
+    let id = local.find((c) => isManualCourseId(c.id) && identity(c) === identity(course))?.id
+    if (!id) {
+      id = nextManualCourseId(taken)
+      taken.push(id)
+    }
+    moved.set(course.id, id)
+    return { ...course, id }
+  })
+  return { courses, moved }
+}
+
+function differentManualCourse(a: CachedCourse, b: CachedCourse): boolean {
+  return a.club_name !== b.club_name || a.course_name !== b.course_name
+}
+
 /** The course row to write, or null to leave the device's as it is. */
 export function mergeCourse(local: CachedCourse | undefined, incoming: CachedCourse): CachedCourse | null {
   if (!local) return incoming
   // Manual ids are only unique per device, so a different name under the same id
   // is a different hand-entered course: never overwrite it.
-  const clash =
-    isManualCourseId(local.id) &&
-    (local.club_name !== incoming.club_name || local.course_name !== incoming.course_name)
+  const clash = isManualCourseId(local.id) && differentManualCourse(local, incoming)
   // A lean search result never replaces a full record; otherwise newer wins.
   const takeIncoming =
     !clash &&

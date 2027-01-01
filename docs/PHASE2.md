@@ -495,4 +495,12 @@ Delete still wins: a deleted id is never made live again. A deleted round is
 restored as a copy under a new id (`{id}~1`, then `~2`, …). If the delete is
 only discovered at the next sync, the client makes that copy then, using the
 local-only `restored` marker, which clears once the server accepts the round.
-Importing rewinds the pull cursor to 0 so the next sync re-reads server state.
+Importing rewinds the pull cursor to 0 so the next sync re-reads server state
+(`syncedAt` is kept).
+
+A restored round may already be on the server, so deleting it leaves a tombstone
+even with no `version`; so does deleting a round whose push went unanswered. A
+round whose identical copy is already present under another id of its chain is
+not added again. A hand-entered course whose id now names a different course is
+restored under a new id, and that backup's rounds follow it. Missing handicap or
+yardage on a hole reads as 0.

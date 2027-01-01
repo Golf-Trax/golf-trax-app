@@ -150,7 +150,8 @@ export async function finalizeRound(id: string): Promise<void> {
  * delete to other devices (PHASE2.md §5.2). The tombstone is hidden from all
  * reads and retained locally until it is reaped after the 90-day TTL once it
  * has synced — see `reapTombstones` in the sync engine, which mirrors the
- * server's own TTL GC (§11.3). A never-synced, local-only round has nothing to
+ * server's own TTL GC (§11.3). A restored or sent round counts as possibly
+ * synced. A never-synced, local-only round has nothing to
  * propagate to, so it is hard-deleted immediately — preserving the MVP's
  * behavior for the pure-local user and avoiding a tombstone that would linger
  * with no account to sync (and reap) it away.
@@ -158,7 +159,13 @@ export async function finalizeRound(id: string): Promise<void> {
 export async function deleteRound(id: string): Promise<void> {
   const round = await db.rounds.get(id)
   if (!round) return
-  const neverSynced = round.version === undefined && (round.owner === undefined || round.owner === 'local')
+  // A restored round, or one pushed without a reply, may be on the server even
+  // though this device holds no version for it: a hard delete would not stick.
+  const neverSynced =
+    round.version === undefined &&
+    (round.owner === undefined || round.owner === 'local') &&
+    !round.restored &&
+    !round.sent?.length
   if (neverSynced) {
     await db.rounds.delete(id)
     return

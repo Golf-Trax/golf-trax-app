@@ -103,16 +103,20 @@ function coerceCourseId(v: unknown): string | null {
  */
 /**
  * Sanitize a single hole from imported JSON. The four snapshotted fields
- * (holeNumber, par, handicap, yardage) are required and must be finite numbers;
- * a hole missing any of them is corrupt and rejected (→ its whole round is
- * skipped). Optional fields are coerced: out-of-range or non-numeric score/putts
+ * (holeNumber, par, handicap, yardage) must be finite numbers, or the hole is
+ * corrupt and rejected (→ its whole round is skipped); a missing handicap or
+ * yardage counts as 0. Optional fields are coerced: out-of-range or non-numeric score/putts
  * and non-boolean fairwayHit/gir are dropped rather than passed through, so a
  * string like `score: "5"` can never reach the scorecard/stats math as NaN. The
  * rest of the round is kept.
  */
 function sanitizeHole(h: unknown): HoleEntry | null {
   if (!isObject(h)) return null
-  const { holeNumber, par, handicap, yardage, score, fairwayHit, putts, gir } = h
+  const { holeNumber, par, score, fairwayHit, putts, gir } = h
+  // Some directory courses list no handicap or yardage, so rounds the app saved
+  // on them have none. That is not a reason to refuse the round.
+  const handicap = h.handicap ?? 0
+  const yardage = h.yardage ?? 0
   if (!Number.isFinite(holeNumber)) return null
   if (!Number.isFinite(par)) return null
   if (!Number.isFinite(handicap)) return null
