@@ -35,9 +35,14 @@ fun reduce(s: UiState, now: Snapshot): UiState {
     val next = s.copy(active = now.active, picked = picked, unfinished = now.cards.filter { !it.done })
     if (card == null) return next.copy(screen = Screen.WAITING, card = null, saved = null)
     if (card.id != s.card?.id) {
-        val hole = s.resume?.takeIf { it.first == card.id && card.holes.any { h -> h.number == it.second } }?.second
+        // Only if it still has no score: the phone may have scored it since.
+        val hole = s.resume?.takeIf { it.first == card.id && it.second in card.missing }?.second
         return next.copy(
-            screen = if (card.done) Screen.FINISHED else Screen.HOLE,
+            screen = when {
+                card.done -> Screen.FINISHED
+                card.missing.isEmpty() -> Screen.HOLES
+                else -> Screen.HOLE
+            },
             card = card,
             hole = hole ?: startHole(card),
             saved = null,
@@ -47,7 +52,7 @@ fun reduce(s: UiState, now: Snapshot): UiState {
     val same = next.copy(card = card)
     if (card.done && !s.card.done) return same.copy(screen = Screen.FINISHED, saved = null)
     // The phone scored the hole we were waiting on: follow it.
-    val overtaken = s.screen == Screen.HOLE && s.saved == null &&
+    val overtaken = s.screen == Screen.HOLE &&
         s.card.hole(s.hole).score == null && card.hole(s.hole).score != null
     return if (overtaken) moveOn(same, s.hole) else same
 }

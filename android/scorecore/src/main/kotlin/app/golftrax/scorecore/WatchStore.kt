@@ -13,8 +13,18 @@ data class HeldRound(
     val onPhone: Boolean = false,
 )
 
-/** The last phone message, beyond the rounds merged from it. */
-data class PhoneFacts(val device: String, val sentAt: Double, val active: String?)
+/** What phone messages have said, beyond the rounds merged from them. */
+data class PhoneFacts(
+    val device: String,
+    val active: String?,
+    /** `sentAt` of the message that made `active` what it is. */
+    val activeAt: Double,
+)
+
+private const val HOUR = 3_600_000.0
+
+/** How long the phone lists a finished round for. */
+private const val LISTED_MS = 7 * 24 * HOUR
 
 /**
  * Everything the watch remembers, on disk (docs/MOBILE.md §5–§6). Every method
@@ -41,6 +51,7 @@ class WatchStore internal constructor(
     private val held = LinkedHashMap<String, Held>()
     private var phoneFacts: PhoneFacts? = null
     private var newer: String? = null
+    private var phoneLacks: Set<String>? = null
     private var deviceId: String? = null
     private var compactAt = Long.MAX_VALUE
 
@@ -76,6 +87,13 @@ class WatchStore internal constructor(
     val phone: PhoneFacts?
         @Synchronized get() = phoneFacts
 
+    /**
+     * Ids of ops held here that the latest phone message shows the phone does not
+     * have. Null until a message arrives; not kept across restarts.
+     */
+    val lacking: Set<String>?
+        @Synchronized get() = phoneLacks
+
     @Synchronized
     fun round(id: String): HeldRound? = held[id]?.let { h -> h.seed?.let { HeldRound(it, h.ops, h.onPhone) } }
 
@@ -93,7 +111,16 @@ class WatchStore internal constructor(
         }
         if (message !is PhoneMessage) return false
 
+        val was = phoneFacts
+        // Two messages can arrive in the wrong order, and an old one must not bring its
+        // round back to the screen. But a new round is news whatever the clock says, and
+        // more than an hour back is a clock that was put right.
+        val isLate = was != null && message.sentAt < was.activeAt && message.sentAt >= was.activeAt - HOUR
+        val isNew = message.active != null && message.active !in held
+        val active = if (isLate && !isNew) was.active else message.active
+
         val records = ArrayList<Map<String, Any?>>()
+        val lacks = HashSet<String>()
         for (id in held.keys + message.rounds.map { it.seed.id }) {
             val mine = held[id]
             val theirs = message.rounds.filter { it.seed.id == id }
@@ -105,35 +132,37 @@ class WatchStore internal constructor(
             val mayDrop = watchMayDrop(id, merged, message)
             if (mine == null && mayDrop) continue
             val fresh = merged.drop(mine?.ops?.size ?: 0)
-            // The phone stops listing old rounds; that takes back nothing it showed before.
-            val silent = theirs.isEmpty() && message.device == phoneFacts?.device
-            val onPhone = mayDrop || (silent && mine?.onPhone == true)
-            val another = message.active != null && message.active != id
+            // The phone stops listing a finished round after a week, which takes back
+            // nothing it showed before. Sooner than that, silence means it lost the round.
+            val finishedAt = merged.filter { it.field == ScoreField.DONE }.maxOfOrNull { it.t }
+            val expired = finishedAt != null && message.sentAt - finishedAt > LISTED_MS
+            val silent = theirs.isEmpty() && message.device == was?.device
+            val onPhone = mayDrop || (silent && expired && mine?.onPhone == true)
+            val another = active != null && active != id
             if (id in message.gone || (onPhone && another)) {
                 records += mapOf("k" to "drop", "round" to id)
                 continue
             }
             if (seed == null) continue
+            if (theirs.isNotEmpty() || (finishedAt != null && !expired)) {
+                val known = theirs.flatMapTo(HashSet()) { r -> r.ops.map { it.id } }
+                merged.mapNotNullTo(lacks) { op -> op.id.takeIf { it !in known } }
+            }
             if (mine?.seed == null) records += mapOf("k" to "round", "seed" to seed.toJson())
             if (fresh.isNotEmpty()) records += opsRecord(id, fresh)
             if (onPhone != (mine?.onPhone == true && fresh.isEmpty())) {
                 records += mapOf("k" to "onPhone", "round" to id, "is" to onPhone)
             }
         }
-        val facts = PhoneFacts(message.device, message.sentAt, message.active)
-        // `sentAt` alone is not worth a write to flash.
-        if (facts.device != phoneFacts?.device || facts.active != phoneFacts?.active) {
-            records += mapOf(
-                "k" to "phone",
-                "device" to facts.device,
-                "sentAt" to facts.sentAt,
-                "active" to facts.active,
-            )
+        // A later `sentAt` alone is not worth a write to flash.
+        if (was == null || message.device != was.device || active != was.active) {
+            val at = if (was == null || active != was.active) message.sentAt else was.activeAt
+            records += PhoneFacts(message.device, active, at).toJson()
         }
         if (newer != null) records += mapOf("k" to "newer", "text" to null)
-        if (records.isEmpty()) return false
-        commit(records)
-        return true
+        if (records.isNotEmpty()) commit(records)
+        phoneLacks = lacks
+        return records.isNotEmpty()
     }
 
     /** Record one tap: all of it or none. Returns the ops written. */
@@ -219,12 +248,15 @@ class WatchStore internal constructor(
             "drop" -> held.remove(r["round"])
             "phone" -> phoneFacts = PhoneFacts(
                 r["device"] as? String ?: return,
-                r["sentAt"] as? Double ?: 0.0,
                 r["active"] as? String,
+                r["activeAt"] as? Double ?: 0.0,
             )
             "newer" -> newer = r["text"] as? String
         }
     }
+
+    private fun PhoneFacts.toJson(): Map<String, Any?> =
+        mapOf("k" to "phone", "device" to device, "active" to active, "activeAt" to activeAt)
 
     private fun fits(op: ScoreOp, seed: RoundSeed) =
         op.field == ScoreField.DONE || op.hole in seed.holeNumbers
@@ -247,9 +279,7 @@ class WatchStore internal constructor(
             if (tap.isNotEmpty()) lines += listOf(opsRecord(id, tap))
             if (h.onPhone) lines += listOf(mapOf("k" to "onPhone", "round" to id, "is" to true))
         }
-        phoneFacts?.let {
-            lines += listOf(mapOf("k" to "phone", "device" to it.device, "sentAt" to it.sentAt, "active" to it.active))
-        }
+        phoneFacts?.let { lines += listOf(it.toJson()) }
         newer?.let { lines += listOf(mapOf("k" to "newer", "text" to it)) }
         try {
             journal.rewrite(lines.map(Json::write))

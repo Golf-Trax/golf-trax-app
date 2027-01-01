@@ -23,11 +23,15 @@ class PhoneLink(context: Context, private val scores: Scores) {
     private val client by lazy { Wearable.getDataClient(app) }
     private val sent = app.getSharedPreferences("link", Context.MODE_PRIVATE)
 
-    /** Tell the phone everything, if there is anything new to tell or `always`. */
+    /** Tell the phone everything, if it needs telling (see [mustTell]) or `always`. */
     @Synchronized
     fun publish(always: Boolean = false) {
         val news = scores.news()
-        if (!always && sent.getString(NEWS, null) == news) return
+        val lacks = scores.lacks()
+        val told = Told(sent.getString(NEWS, null), sent.getString(ANSWERED, null))
+        // It has everything again, so losing the same scores later deserves a new answer.
+        if (lacks == null && scores.hasHeardPhone()) sent.edit().remove(ANSWERED).apply()
+        if (!always && !mustTell(told, news, lacks)) return
         val now = System.currentTimeMillis()
         val bytes = scores.message(now).toByteArray()
         val request = PutDataMapRequest.create(WATCH_PATH).apply {
@@ -41,6 +45,7 @@ class PhoneLink(context: Context, private val scores: Scores) {
         }.asPutDataRequest().setUrgent()
         await(client.putDataItem(request))
         sent.edit().putString(NEWS, news).apply()
+        if (lacks != null) sent.edit().putString(ANSWERED, lacks).apply()
     }
 
     /** What the phone last wrote, in case it arrived while nobody was listening. */
@@ -77,5 +82,6 @@ class PhoneLink(context: Context, private val scores: Scores) {
         const val SENT_AT = "sentAt"
         const val INLINE_LIMIT = 90_000
         const val NEWS = "news"
+        const val ANSWERED = "answered"
     }
 }

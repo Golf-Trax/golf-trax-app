@@ -44,9 +44,15 @@ class Scores(context: Context) {
      * answer each other for ever.
      */
     fun news(): String {
-        val own = store.rounds.flatMap { it.ops }.filter { it.device == store.device }.map { it.id }.sorted()
-        return "${store.phone?.device} ${own.size} ${own.joinToString(",").hashCode()}"
+        val own = store.rounds.flatMap { it.ops }.filter { it.device == store.device }.map { it.id }
+        return "${store.phone?.device} ${signature(own)}"
     }
+
+    /** False until a message arrives, which is when the phone can be seen to lack something. */
+    fun hasHeardPhone(): Boolean = store.lacking != null
+
+    /** What the phone's latest message shows it lacks, or null for nothing. */
+    fun lacks(): String? = signature(store.lacking.orEmpty())
 
     private fun changed() {
         RoundNotice.show(app, snapshot())

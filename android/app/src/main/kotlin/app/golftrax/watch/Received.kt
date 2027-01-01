@@ -12,6 +12,10 @@ internal object Received {
     @Volatile
     var listener: ((StoredText) -> Unit)? = null
 
+    /** Set while the app is open: read the watch's newest message again, as one failed to arrive. */
+    @Volatile
+    var readAgain: (() -> Unit)? = null
+
     /** Not in the backed-up folder: a message means nothing on another phone. */
     @Synchronized
     fun inbox(context: Context): WatchInbox =

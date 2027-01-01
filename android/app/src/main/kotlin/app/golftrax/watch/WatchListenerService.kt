@@ -17,8 +17,10 @@ class WatchListenerService : WearableListenerService() {
             try {
                 link.textOf(event.dataItem)?.let { Received.store(this, it) }
             } catch (e: Exception) {
-                // Not lost: the item stays with Play services and is read at next launch.
+                // Not lost: the item stays with Play services, and is read again now if
+                // the app is open, else when it next is.
                 Log.e("WatchLink", "Could not store a message from the watch", e)
+                Received.readAgain?.invoke()
             }
         }
     }

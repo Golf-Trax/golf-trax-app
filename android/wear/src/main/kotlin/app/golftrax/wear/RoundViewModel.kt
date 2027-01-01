@@ -45,11 +45,16 @@ class RoundViewModel(application: Application, private val memory: SavedStateHan
                 }
             }
         }
-        // A fresh start is the moment to catch up on anything either side missed.
-        app.inBackground { app.link.publish(always = true) }
+    }
+
+    /** On screen again: catch up on anything either side missed while it was not. */
+    fun catchUp() {
         app.inBackground {
-            app.link.readLatest()
-            app.link.publish()
+            try {
+                app.link.readLatest()
+            } finally {
+                app.link.publish(always = true)
+            }
         }
     }
 

@@ -150,7 +150,8 @@ class HoleLogicTest {
         val scored = emptyList<ScoreOp>().enter(1, mapOf(SCORE to 4), 1, "p-00000001")
         assertEquals(2, reduce(ui, now(scored)).hole)
         assertEquals(1, reduce(ui.copy(screen = Screen.OTHER), now(scored)).hole)
-        assertEquals(1, reduce(ui.copy(saved = Saved(9, "", emptyMap())), now(scored)).hole)
+        // Also behind the "saved" message, or it would clear to show a scored hole.
+        assertEquals(2, reduce(ui.copy(saved = Saved(9, "", emptyMap())), now(scored)).hole)
     }
 
     @Test
@@ -177,6 +178,16 @@ class HoleLogicTest {
         val picked = reduce(waiting.copy(picked = "r1"), now(emptyList(), active = null))
         assertEquals(Screen.HOLE, picked.screen)
         assertEquals(Screen.WAITING, reduce(picked, now(emptyList(), active = "r9")).screen)
+    }
+
+    @Test
+    fun neverOpensOnAHoleScoredWhileTheAppWasClosed() {
+        val phone = emptyList<ScoreOp>().enter(7, mapOf(SCORE to 4, PUTTS to 2), 1, "p-00000001")
+        assertEquals(8, reduce(UiState(resume = "r1" to 7), now(phone)).hole)
+        // Nothing left to score: the list, from which finishing is one touch.
+        val all = (1..9).fold(emptyList<ScoreOp>()) { ops, h -> ops.enter(h, mapOf(SCORE to 4), h.toLong()) }
+        assertEquals(Screen.HOLES, reduce(UiState(), now(all)).screen)
+        assertEquals(Screen.HOLES, reduce(UiState(resume = "r1" to 9), now(all)).screen)
     }
 
     @Test

@@ -15,14 +15,11 @@ class WearApp : Application() {
     /** Outlives the screen, so a message is still sent if the wrist drops right after a tap. */
     private val background = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    /** Retries [work] a few times if it fails. */
     fun inBackground(work: () -> Unit) {
         background.launch {
-            try {
-                work()
-            } catch (e: Exception) {
-                // The scores are in the journal; the next tap or start sends them.
-                Log.w("GolfTrax", "Could not talk to the phone", e)
-            }
+            // The scores are in the journal whatever happens here.
+            persist(onFailure = { Log.w("GolfTrax", "Could not talk to the phone", it) }, work = work)
         }
     }
 }

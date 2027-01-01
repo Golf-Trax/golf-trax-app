@@ -2,10 +2,8 @@ package app.golftrax.watch
 
 import android.content.Context
 import android.net.Uri
-import com.google.android.gms.common.ConnectionResult
 import com.google.android.gms.common.GoogleApiAvailability
 import com.google.android.gms.common.api.ApiException
-import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.tasks.Task
 import com.google.android.gms.tasks.Tasks
 import com.google.android.gms.wearable.Asset
@@ -36,7 +34,10 @@ data class WatchStatus(
  */
 internal class DataLayer(private val context: Context) {
 
-    /** Hand over the newest message. On a phone that can't have a watch, do nothing. */
+    /**
+     * Hand over the newest message. On a phone that can't have a watch, do nothing.
+     * Throws if it was not handed over, and then JavaScript sends it again.
+     */
     fun publish(message: String) {
         if (!hasPlayServices()) return
         val bytes = message.toByteArray()
@@ -49,16 +50,27 @@ internal class DataLayer(private val context: Context) {
         ifSupported { await(Wearable.getDataClient(context).putDataItem(request)) }
     }
 
-    /** What the watch last wrote, read directly in case the service was never woken. */
-    fun latest(): List<String> {
-        if (!hasPlayServices()) return emptyList()
+    /**
+     * Give [use] what the watch last wrote, read directly in case the service was
+     * never woken. Throws if any of it could not be read, after using the rest.
+     */
+    fun latest(use: (String) -> Unit) {
+        if (!hasPlayServices()) return
         val uri = Uri.Builder().scheme("wear").authority("*").path(WATCH_PATH).build()
-        val items = ifSupported { await(Wearable.getDataClient(context).getDataItems(uri)) } ?: return emptyList()
-        return try {
-            items.mapNotNull(::textOf)
+        val items = ifSupported { await(Wearable.getDataClient(context).getDataItems(uri)) } ?: return
+        var failure: Exception? = null
+        try {
+            for (item in items) {
+                try {
+                    textOf(item)?.let(use)
+                } catch (e: Exception) {
+                    failure = e
+                }
+            }
         } finally {
             items.release()
         }
+        failure?.let { throw it }
     }
 
     /** The message in an item the watch wrote; null for anything else. */
@@ -72,7 +84,14 @@ internal class DataLayer(private val context: Context) {
         return stream.use { it.readBytes().decodeToString() }
     }
 
-    fun status(): WatchStatus {
+    /** As things are now: unsupported while Play services is being updated. */
+    fun status(): WatchStatus = try {
+        readStatus()
+    } catch (_: TemporarilyUnavailable) {
+        WatchStatus.UNSUPPORTED
+    }
+
+    private fun readStatus(): WatchStatus {
         if (!hasPlayServices()) return WatchStatus.UNSUPPORTED
         return ifSupported {
             val connected = await(Wearable.getNodeClient(context).connectedNodes)
@@ -90,13 +109,13 @@ internal class DataLayer(private val context: Context) {
     }
 
     private fun hasPlayServices(): Boolean =
-        GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context) == ConnectionResult.SUCCESS
+        canHaveWatch(GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context))
 
     /** Null where Play services exists but has no wearable support, as on some tablets. */
     private fun <T> ifSupported(call: () -> T): T? = try {
         call()
     } catch (e: ApiException) {
-        if (e.statusCode == CommonStatusCodes.API_NOT_CONNECTED) null else throw e
+        if (hasNoWatchSupport(e.statusCode, e.status.connectionResult?.errorCode)) null else throw e
     }
 
     private fun <T> await(task: Task<T>): T = try {

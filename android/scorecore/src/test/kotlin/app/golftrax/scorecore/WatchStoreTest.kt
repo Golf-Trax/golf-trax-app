@@ -16,6 +16,9 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
+private const val HOUR = 3_600_000L
+private const val DAY = 24 * HOUR
+
 private class Crash : Error("simulated crash")
 
 class WatchStoreTest {
@@ -37,7 +40,8 @@ class WatchStoreTest {
         vararg rounds: LinkRound,
         active: String? = rounds.firstOrNull()?.seed?.id,
         gone: List<String> = emptyList(),
-    ) = Json.write(PhoneMessage("p-00000001", 5.0, active, rounds.toList(), gone).toJson())
+        sentAt: Double = 5.0,
+    ) = Json.write(PhoneMessage("p-00000001", sentAt, active, rounds.toList(), gone).toJson())
 
     private fun tap(score: Int?, putts: Int?) = mapOf(ScoreField.SCORE to score, ScoreField.PUTTS to putts)
 
@@ -268,9 +272,10 @@ class WatchStoreTest {
             s.receive(full(s, null))
             assertEquals(true, s.round("r1")?.onPhone)
             // Days later the phone no longer lists it, and starts another.
-            s.receive(phone(active = null))
+            val later = 8.0 * DAY
+            s.receive(phone(active = null, sentAt = later))
             assertNotNull(s.round("r1"))
-            s.receive(phone(LinkRound(seed("r3"), emptyList())))
+            s.receive(phone(LinkRound(seed("r3"), emptyList()), sentAt = later))
             assertNull(s.round("r1"))
         }
     }
@@ -283,6 +288,78 @@ class WatchStoreTest {
         assertEquals(true, s.round("r1")?.onPhone)
         s.receive("""{"v":1,"kind":"phone","device":"p-00000002","active":"r5","rounds":[]}""")
         assertEquals(false, s.round("r1")?.onPhone)
+    }
+
+    @Test
+    fun silenceWithinAWeekOfFinishingMeansThePhoneLostTheRound() {
+        for ((age, kept) in listOf(1L to false, 7 * DAY to false, 7 * DAY + 1 to true)) {
+            dir.deleteRecursively()
+            open().use { s ->
+                s.receive(phone(LinkRound(seed("r1"), emptyList())))
+                s.finish("r1", 1000)
+                s.receive(heardBy(s))
+                assertEquals(true, s.round("r1")?.onPhone)
+                s.receive(phone(active = null, sentAt = 1000.0 + age))
+                assertEquals(kept, s.round("r1")?.onPhone, "silent after $age ms")
+                // And so another round starting may take it away only if the phone has it.
+                s.receive(phone(LinkRound(seed("r2"), emptyList()), sentAt = 1000.0 + age))
+                assertEquals(kept, s.round("r1") == null)
+            }
+        }
+    }
+
+    @Test
+    fun knowsWhatThePhoneLacks() = open().use { s ->
+        assertNull(s.lacking)
+        val empty = LinkRound(seed("r1"), emptyList())
+        s.receive(phone(empty))
+        assertEquals(emptySet(), s.lacking)
+        val tap = s.enter("r1", 1, tap(4, 2), 1).map { it.id }.toSet()
+        assertFalse(s.receive(phone(empty)), "nothing to store, but still something to answer")
+        assertEquals(tap, s.lacking)
+        s.receive(heardBy(s))
+        assertEquals(emptySet(), s.lacking)
+        // Old drafts leave the phone's list too, so not being listed says nothing...
+        s.receive(phone(active = "r1"))
+        assertEquals(emptySet(), s.lacking)
+        // ...but a round finished this week should be there.
+        val done = s.finish("r1", 2).map { it.id }.toSet()
+        s.receive(phone(active = "r1"))
+        assertEquals(tap + done, s.lacking)
+        s.receive(phone(active = "r1", sentAt = 8.0 * DAY))
+        assertEquals(emptySet(), s.lacking)
+    }
+
+    @Test
+    fun anOlderMessageArrivingLateDoesNotBringBackItsRound() = open().use { s ->
+        val both = arrayOf(LinkRound(seed("r1"), emptyList()), LinkRound(seed("r2"), emptyList()))
+        s.receive(phone(*both, active = "r1", sentAt = 10.0 * HOUR))
+        s.receive(phone(*both, active = "r2", sentAt = 11.0 * HOUR))
+        s.receive(phone(*both, active = "r1", sentAt = 10.5 * HOUR))
+        assertEquals("r2", s.phone?.active)
+        s.receive(phone(*both, active = null, sentAt = 10.0 * HOUR))
+        assertEquals("r2", s.phone?.active, "nor its having none")
+        s.receive(phone(*both, active = "r1", sentAt = 11.0 * HOUR))
+        assertEquals("r1", s.phone?.active, "the same time is not older")
+        // More than an hour back is the phone's clock put right, not a late message.
+        s.receive(phone(*both, active = "r2", sentAt = 10.0 * HOUR - 1))
+        assertEquals("r2", s.phone?.active)
+        s.receive(phone(*both, active = "r1", sentAt = 10.0 * HOUR - 1))
+        assertEquals("r1", s.phone?.active, "and that time is the one to compare with now")
+    }
+
+    @Test
+    fun aRoundNotSeenBeforeIsActiveWhateverTheClockSays() {
+        open().use { s ->
+            s.receive(phone(LinkRound(seed("r1"), emptyList()), sentAt = 10.0 * HOUR))
+            s.receive(phone(LinkRound(seed("r2"), emptyList()), sentAt = 10.0 * HOUR - 5))
+            assertEquals("r2", s.phone?.active)
+        }
+        open().use { s ->
+            assertEquals("r2", s.phone?.active)
+            s.receive(phone(LinkRound(seed("r1"), emptyList()), sentAt = 10.0 * HOUR - 6))
+            assertEquals("r2", s.phone?.active, "the time survives a restart")
+        }
     }
 
     @Test

@@ -56,6 +56,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        model.catchUp()
+    }
+
     private companion object {
         const val ASKED = "askedForNotices"
     }
