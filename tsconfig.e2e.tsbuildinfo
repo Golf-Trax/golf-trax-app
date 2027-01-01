@@ -1,1 +1,1 @@
-{"root":["./playwright.config.ts","./e2e/data-safety.spec.ts","./e2e/install-prompt.spec.ts","./e2e/lazy-route.spec.ts","./e2e/restore.spec.ts","./e2e/search.spec.ts","./e2e/share.spec.ts","./e2e/fixtures/courses.ts","./e2e/fixtures/rounds.ts"],"version":"5.9.3"}
+{"root":["./playwright.config.ts","./e2e/search.spec.ts","./e2e/share.spec.ts","./e2e/fixtures/courses.ts","./e2e/fixtures/rounds.ts"],"version":"5.9.3"}
