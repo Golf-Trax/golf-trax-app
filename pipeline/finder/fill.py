@@ -2,6 +2,8 @@
   fill.py run  FINDER_FOLDER OUT IDS.json [NEWEST]     OUT/<id>.geojson holds added greens only; drawn outlines are never touched. Resumable.
   fill.py newest FINDER_FOLDER NEWEST IDS.json MODEL.pt    how green each add looks in the newest photo alone, one small file per course. Resumable. Run it before run.
                                                 IDS.json as a plain list [id, ...] means courses nobody drew: every shown green is looked at.
+  fill.py prune FINDER_FOLDER NEWEST OUT    courses nobody drew: writes the files that lose a find. One goes when the newest photo hardly shows it and the finder was unsure as well,
+                                                or when 3 or more sure finds (and a quarter of all) have gone: the course was rebuilt.
   fill.py hide FINDER_FOLDER IDS.txt OUT.pkl    test: hides drawn greens of fully drawn courses and keeps what is needed to score any cut-off
 A find is dropped when it meets or touches a drawn green (holes.merge_found, and a 2 m gap) or mostly lies on a drawn tee, bunker, water or another class of drawn shape.
 A find the newest photo does not show as a green is dropped: the finder averages three photo years, so on a rebuilt course it also reports the greens that are gone. With 3 or more such finds
@@ -15,6 +17,7 @@ import holes as H
 CUT, CUT_LINE, REACH = .8, .1, 25          # r3: 93% of hidden greens came back, about 0.1 to 0.2 wrong ones per course by eye
 
 
+NOW_UNDRAWN, SURE = .2, .5               # 120 drawn courses: no course lost its last missing green, undrawn finds fell from 1.70 to 1.43 a course
 NOW = .25                                # r3: 9 of 11 vanished greens fall under it, and 4 of 880 finds on normal courses
 
 
@@ -100,6 +103,21 @@ def run(src, out, listed, now=None):
     print(len(todo), 'courses,', n, 'greens added,', gone, 'not in the newest photo,', len(built), 'rebuilt;', len(glob.glob(out + '/*.geojson')), 'of', len(ids), 'done')
 
 
+def prune(src, now, out):
+    os.makedirs(out, exist_ok=True); n = k = 0; built = []
+    for p in sorted(glob.glob(now + '/*.json')):
+        i = os.path.basename(p)[:-5]; z = json.load(open(p)); f = f'{src}/{i}.geojson'; j = json.load(open(f)); shown = [x for x in finds(f) if not x[3]['held_back']]
+        low = [x for x in shown if (z.get(x[1]) if z.get(x[1]) is not None else 1) < NOW]; old = sum(x[3]['confidence'] >= SURE for x in low) >= 3 and len(low) >= .25 * len(shown); built += [i] * old
+        drop = {json.dumps(mapping(x[2])) for x in low if old or z[x[1]] < NOW_UNDRAWN and x[3]['confidence'] < SURE}
+        if not drop: continue
+        for q in j['features']:
+            if q['properties']['class'] == 'green' and not q['properties']['held_back']:
+                g = shapely.make_valid(shape(q['geometry'])); g = max(getattr(g, 'geoms', [g]), key=lambda t: t.area)
+                if json.dumps(mapping(g)) in drop: q['properties'].update(held_back=True, not_in_newest=True); k += 1
+        json.dump(j, open(f'{out}/{i}.geojson', 'w'), separators=(',', ':')); n += 1
+    json.dump(built, open(out.rstrip('/') + '_rebuilt.json', 'w')); print(n, 'courses changed,', k, 'finds dropped;', len(built), 'look rebuilt')
+
+
 def hide(src, idf, out, share=.25, seed=5):
     """Hides a quarter of each course's greens (at least 2). Records, per course, the finds still new with everything drawn, and for each hidden green the best find that the merge lets through."""
     import score as S
@@ -115,6 +133,7 @@ if __name__ == '__main__':
     a = sys.argv
     if a[1] == 'run': run(*a[2:6])
     elif a[1] == 'newest': newest(*a[2:6])
+    elif a[1] == 'prune': prune(*a[2:5])
     else:
         R = hide(a[2], a[3], a[4]); N = sum(len(r['hidden']) for r in R); print(len(R), 'courses,', N, 'hidden')
         for c in (.1, .25, .4, .5, .6, .7, .8, .9, .95): g = [x for r in R for x in r['hidden'] if x and keep(x[0], c)]; e = [t for r in R for *_, t in r['extra'] if keep(t, c)]; print(c, 'back %.1f%%' % (100 * sum(x[1] for x in g) / N), 'back, poor shape %.1f%%' % (100 * sum(not x[1] for x in g) / N), 'finds beyond the drawings per course %.2f' % (len(e) / len(R)))
