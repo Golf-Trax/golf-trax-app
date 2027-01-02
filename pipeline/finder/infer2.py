@@ -9,12 +9,13 @@ def load_model(path):
 
 
 @torch.no_grad()
-def predict(net, photos, dem, coarse=False, no_dem=False, tile=384, pad=32):
-    """photos: list of uint8 [4,2H,2W]; dem uint8 [6,H,W] -> uint8 probabilities [5,2H,2W] (255 = certain)."""
+def predict(net, photos, dem, coarse=False, no_dem=False, tile=384, pad=32, only=None):
+    """photos: list of uint8 [4,2H,2W]; dem uint8 [6,H,W] -> uint8 probabilities [5,2H,2W] (255 = certain). only: bool [H,W], skip tiles outside it."""
     _, H, W = dem.shape; d = (dem[5].astype('f4') - 128) / 31 * 15; step = tile - 2 * pad; out = np.zeros((5, 2 * H, 2 * W), 'f4')
     if no_dem: dem = np.concatenate([np.full_like(dem[:5], 128), dem[5:]])
     pp = lambda a, k, v: np.pad(a, ((0, 0), (pad * k, (pad + tile) * k), (pad * k, (pad + tile) * k)), constant_values=v)
     D = pp(dem, 1, 128); D[5][D[5] == 128] = 35; near = d > -12
+    if only is not None: near &= only
     for a in photos or [np.zeros((4, 2 * H, 2 * W), 'u1')]:
         P = pp(norm_photo(a, d), 2, 128)
         for r in range(0, H, step):
