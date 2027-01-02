@@ -1,7 +1,7 @@
 """Cheap aerial views of one finished map: the whole course at 2.4 m and up to 9 greens at 0.6 m, from the newest photo and one about 8 years older.
 
 grab(map_dict) -> dict of uint8 arrays. Green squares are 72 m (120 px), centred on the green."""
-import sys, json
+import os, sys, json
 from concurrent.futures import ThreadPoolExecutor
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 import numpy as np, rasterio, naip
