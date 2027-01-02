@@ -6,6 +6,7 @@ import {
   formatCourseName,
   courseSummary,
   hasTeeData,
+  cardGreens,
 } from './course'
 import type { ApiCourse, ApiTeeBox } from '@/api/types'
 
@@ -117,5 +118,26 @@ describe('hasTeeData', () => {
     expect(hasTeeData(course({ tees: { male: [], female: [] } }))).toBe(false)
     // Tolerates a missing/partial `tees` object (lean search shape).
     expect(hasTeeData(course({ tees: undefined as never }))).toBe(false)
+  })
+})
+
+describe('cardGreens', () => {
+  const pars = (list: number[]) =>
+    course({
+      tees: {
+        male: [tee('Blue', { holes: list.map((par, i) => ({ par, yardage: 300 + i, handicap: i + 1 })) })],
+        female: [],
+      },
+    })
+  const nine = [5, 4, 3, 4, 4, 4, 3, 5, 4]
+
+  it('counts a nine carded twice once', () => {
+    expect(cardGreens(pars(nine))).toBe(9)
+    expect(cardGreens(pars([...nine, ...nine]))).toBe(9)
+    expect(cardGreens(pars([...nine, ...[...nine].reverse()]))).toBe(18)
+  })
+
+  it('says nothing without tees', () => {
+    expect(cardGreens(course({ tees: { male: [], female: [] } }))).toBeUndefined()
   })
 })

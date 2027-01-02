@@ -3,6 +3,7 @@ import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { useCourse } from './useCourse'
 import { TeeSelect, type SelectedTee } from './TeeSelect'
 import { ApiErrorMessage } from '@/components/ApiErrorMessage'
+import { CourseMapLink } from '@/features/course-map/CourseMapLink'
 import { ChevronLeftIcon, MapPinIcon, SpinnerIcon } from '@/components/icons'
 import { formatCourseName, formatLocation, findTee } from '@/domain/course'
 import { availableRoundLengths, ROUND_LENGTH_LABEL } from '@/domain/round'
@@ -157,6 +158,8 @@ export function CourseSetupPage() {
               </p>
             )}
           </div>
+
+          <CourseMapLink courseId={course.id} />
         </>
       )}
     </div>

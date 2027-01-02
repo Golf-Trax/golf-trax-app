@@ -25,6 +25,18 @@ describe('toRoutePattern', () => {
     expect(toRoutePattern('/new/manual')).toBe('/new/manual')
   })
 
+  it('collapses the course id on the map route, alphabetic ids included', () => {
+    expect(toRoutePattern('/course/yascocpx/map')).toBe('/course/:courseId/map')
+    expect(toRouteTitle('/course/yascocpx/map')).toBe('Course map')
+  })
+
+  it('applies the id rules whatever the case, as React Router does', () => {
+    expect(toRoutePattern('/Round/abcdef/Summary')).toBe('/round/:roundId/summary')
+    expect(toRoutePattern('/COURSE/yascocpx/Map')).toBe('/course/:courseId/map')
+    expect(toRoutePattern('/R/abcdefghij')).toBe('/r/:shareId')
+    expect(toRoutePattern('/New/yascocpx')).toBe('/new/:courseId')
+  })
+
   it('normalizes trailing slashes without collapsing the root', () => {
     expect(toRoutePattern('/rounds/')).toBe('/rounds')
     expect(toRoutePattern('/')).toBe('/')

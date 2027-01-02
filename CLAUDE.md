@@ -184,6 +184,18 @@ Two property-side requirements the code can't enforce:
   Register a param BEFORE the feature that emits it ships, or its first weeks of
   data are unrecoverable.
 
+### Course and green maps (optional, build-time gated)
+
+Active only when `VITE_COURSE_MAPS_URL` is set; otherwise nothing is fetched and
+no map UI shows. Map files are built offline by `pipeline/` (Python, never
+shipped) and served as static files; the format and hosting rules are in
+`docs/COURSE-MAPS.md`. `src/domain/courseMap.ts` must keep the same slope rule as
+`plane_slope` in `pipeline/mapper.py` (least-squares plane over 5 x 5 m). Maps are
+stored in Dexie (`courseMapsRepo`) so they work offline, and a missing map never
+blocks scoring. During a round the green picture stays at or under 1:480 and no
+elevation change is shown (Rules of Golf 4.3a). This repo is public: never commit
+generated maps or anything derived from OpenStreetMap.
+
 ### Sync engine (Phase 2) — client/server lockstep
 
 This is the subtle part. The reconciliation rules (last-write-wins by

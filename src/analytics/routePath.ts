@@ -24,10 +24,12 @@ export function toRoutePattern(pathname: string): string {
   // don't split into two rows.
   const path = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname
   const segments = path.split('/').filter(Boolean)
+  // React Router ignores case, so `/Round/<id>` must not slip past these rules.
+  const word = segments.map((s) => s.toLowerCase())
 
-  if (segments[0] === 'round') {
+  if (word[0] === 'round') {
     // /round/:roundId and /round/:roundId/summary
-    if (segments[2] === 'summary') return '/round/:roundId/summary'
+    if (word[2] === 'summary') return '/round/:roundId/summary'
     if (segments.length >= 2) return '/round/:roundId'
   }
 
@@ -37,12 +39,15 @@ export function toRoutePattern(pathname: string): string {
   // pre-denylist service worker). Named explicitly rather than left to the
   // isIdLike fallback: a share id is base64url and can come out purely
   // alphabetic, which that net does not catch (see isIdLike).
-  if (segments[0] === 'r' && segments.length >= 2) return '/r/:shareId'
+  if (word[0] === 'r' && segments.length >= 2) return '/r/:shareId'
 
-  if (segments[0] === 'new') {
+  if (word[0] === 'new') {
     // /new/manual is a fixed route; /new/:courseId carries the id.
-    if (segments[1] && segments[1] !== 'manual') return '/new/:courseId'
+    if (segments[1] && word[1] !== 'manual') return '/new/:courseId'
   }
+
+  // /course/:courseId/map — ids can be purely alphabetic, which isIdLike misses.
+  if (word[0] === 'course' && word[2] === 'map') return '/course/:courseId/map'
 
   // Defensive fallback for any path not matched above: collapse each segment
   // that looks like an opaque id to `:id`, so adding e.g. `/course/:courseId`
@@ -90,6 +95,7 @@ const ROUTE_TITLES: Record<string, string> = {
   '/round/:roundId': 'Round entry',
   '/round/:roundId/summary': 'Round summary',
   '/r/:shareId': 'Shared round',
+  '/course/:courseId/map': 'Course map',
 }
 
 // React Router matches paths case-insensitively (AppLayout.tsx notes this), so

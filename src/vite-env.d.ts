@@ -11,6 +11,8 @@ interface ImportMetaEnv {
   // Google Analytics (GA4) measurement id. Unset → analytics disabled. Only
   // active in production builds (src/analytics/config.ts).
   readonly VITE_GA_MEASUREMENT_ID: string
+  // Public folder of course maps (docs/COURSE-MAPS.md). Unset → maps disabled.
+  readonly VITE_COURSE_MAPS_URL?: string
 }
 
 interface ImportMeta {
