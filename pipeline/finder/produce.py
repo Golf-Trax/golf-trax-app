@@ -11,6 +11,7 @@ import prep as P
 F, D = P.F, P.D
 Q = os.environ.get('FINDER_QUEUE', F + 'queue').rstrip('/') + '/'
 YEARS = int(os.environ.get('YEARS', 2))      # newest photo years to read; round 3 was fitted with 3
+BIG = float(os.environ.get('FINDER_MAX_MB', 'inf')) * 1e6      # a second finder leaves bigger downloads to the first: two big courses at once run out of memory
 SHOW = .25           # confidence from which a green is shown; the rest come marked held_back
 
 
@@ -90,7 +91,7 @@ def fetch(sel, out, n, part):
 def run(sel, out, model):
     net, files = load(model); h = hashlib.sha256(b''.join(open(x, 'rb').read() for x in files)).hexdigest()[:12]; poly = dict(selection(sel)); bp = P.best_project(); n, t = 0, time.time(); os.makedirs(out, exist_ok=True)
     while True:
-        fs = sorted((f for f in os.listdir(Q) if f.endswith('.npz') and not f.endswith('.part.npz')), key=lambda f: os.path.getmtime(Q + f)) if os.path.isdir(Q) else []
+        fs = sorted((f for f in os.listdir(Q) if f.endswith('.npz') and not f.endswith('.part.npz') and os.path.getsize(Q + f) < BIG), key=lambda f: os.path.getmtime(Q + f)) if os.path.isdir(Q) else []
         if not fs:
             if all(os.path.exists(f'{out}/{i}.geojson') for i in poly) or not os.popen('pgrep -f "[p]roduce.py fetch"').read(): break
             time.sleep(3); continue

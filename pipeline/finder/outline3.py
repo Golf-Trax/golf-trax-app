@@ -45,7 +45,10 @@ def greens(Y, g, photo, dem):
             if sum(allp[i].intersection(x).area for i in k) < .25 * x.area: res.append((x, src))
     if len(gy) > 1: add(trace(np.maximum.reduce(gy), g, .35, .55), 1)
     C = np.maximum(T, np.minimum(T + G, 1)); add([x for x in trace(C, g, .3, .4, split=False) if 75 < x.area < 2200], 2)
-    V = np.stack([G, T] + [np.mean([y[k] for y in Y], 0).astype('f4') / 255 for k in (1, 2, 4)]); ph = (np.mean([p.astype('f4') for p in photo], 0) - 128) / 31
+    V = np.stack([G, T] + [np.mean([y[k] for y in Y], 0).astype('f4') / 255 for k in (1, 2, 4)])
+    ph = photo[0].astype('f4')                                      # in place: a 5 km property would otherwise need over 8 GB
+    for p in photo[1:]: ph += p
+    ph /= len(photo); ph -= 128; ph /= 31
     return [dict(poly=x, src=s, **stats(x, V, gy, ph, dem, g)) for x, s in res]
 
 
